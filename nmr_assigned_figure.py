@@ -8,14 +8,16 @@ Output: a PNG sized for a full journal page width (7.2 in, 400 dpi).
 
 Requires: python -m pip install numpy pandas matplotlib pillow rdkit
 
-Workflow
-  1. Put each molecule's SMILES in CONFIG.
-  2. Run  number_atoms()  (or  python nmr_assigned_figure.py --atoms ).
-     It draws every molecule with each atom numbered and saves
-     atom_numbers_1.png, atom_numbers_2.png, ...
-  3. Look at the picture. For every carbon (or O, N) whose protons you want
-     lettered, write   atom number: "letter"   in that molecule's  letters.
-  4. Fill in the peak labels and run  make_figure()  (or  python nmr_assigned_figure.py ).
+Workflow (in Jupyter use  %run nmr_assigned_figure.py ; in a terminal  python nmr_assigned_figure.py )
+  1. Put each molecule's SMILES in CONFIG and leave its  letters={}  empty.
+  2. Run the script. With empty letters it draws every molecule with each atom
+     numbered (atom_numbers_1.png, ...), lists the atoms that carry hydrogens,
+     and stops.
+  3. For every carbon (or O, N) whose protons you want lettered, write
+     atom number: "letter"   in that molecule's  letters,  and fill in the peak labels.
+  4. Run the script again. It shows each structure with "number:letter" on the
+     lettered atoms, asks you to confirm, then makes the figure.
+     Add  --yes  to skip the question;  --atoms  only draws the numbered structures.
 """
 from pathlib import Path
 import io
@@ -86,33 +88,73 @@ def _canvas(mol, pad_bonds=2.6):
     return dr
 
 
-def number_atoms(cfg=None, prefix="atom_numbers"):
+def _in_notebook():
+    return "ipykernel" in sys.modules
+
+
+def _show(img):
+    """Show a picture under the cell when running in Jupyter."""
+    if _in_notebook():
+        from IPython.display import display
+        display(img)
+
+
+def number_atoms(cfg=None, prefix="atom_numbers", with_letters=False):
     """Draw each molecule in CONFIG with every atom numbered.
 
     Hydrogens are not drawn: number the carbon (or O/N) that carries them.
-    Saves atom_numbers_1.png, atom_numbers_2.png, ... and returns the images,
-    so in Jupyter the last one shows directly under the cell.
+    With with_letters=True, lettered atoms show "number:letter" so you can check
+    that each letter sits on the atom you meant.
+    Saves <prefix>_1.png, <prefix>_2.png, ... and shows them in Jupyter.
     """
     cfg = cfg or CONFIG
-    imgs = []
     for k, m in enumerate(cfg["molecules"], start=1):
         mol = _mol_with_coords(m["smiles"])
+        letters = m.get("letters", {}) if with_letters else {}
+        for a in mol.GetAtoms():
+            i = a.GetIdx()
+            a.SetProp("atomNote", f"{i}:{letters[i]}" if i in letters else str(i))
         dr = _canvas(mol, pad_bonds=3.0)
         o = dr.drawOptions()
-        o.addAtomIndices = True                  # small number beside every atom
         o.annotationFontScale = 0.9
         dr.DrawMolecule(mol)
         dr.FinishDrawing()
         img = Image.open(io.BytesIO(dr.GetDrawingText()))
         path = f"{prefix}_{k}.png"
         img.save(path)
-        print(f"{path}: {m.get('caption', m['smiles'])}")
+        print(f"\n{path}: {m.get('caption', m['smiles'])}")
         for a in mol.GetAtoms():
             nH = a.GetTotalNumHs()
             if nH:
-                print(f"   atom {a.GetIdx():>2}  {a.GetSymbol()}H{nH if nH > 1 else ''}")
-        imgs.append(img)
-    return imgs[-1] if len(imgs) == 1 else imgs
+                i = a.GetIdx()
+                tag = f"  ->  {letters[i]}" if i in letters else ""
+                print(f"   atom {i:>2}  {a.GetSymbol()}H{nH if nH > 1 else ''}{tag}")
+        _show(img)
+
+
+def _confirm(question):
+    """Ask yes/no in a terminal or a Jupyter cell; skip when nobody can answer."""
+    if "--yes" in sys.argv:
+        return True
+    if not (_in_notebook() or sys.stdin.isatty()):
+        return True
+    answer = input(f"{question} [Y/n] ").strip().lower()
+    return answer in ("", "y", "yes")
+
+
+def run(cfg=None):
+    """Guided run: number the atoms, check the letters, then make the figure."""
+    cfg = cfg or CONFIG
+    if any(not m.get("letters") for m in cfg["molecules"]):
+        number_atoms(cfg)
+        print("\nSome molecules have no letters yet. Use the atom numbers above to fill in")
+        print("  letters={atom number: \"letter\", ...}  for each molecule in CONFIG, then run again.")
+        return
+    number_atoms(cfg, prefix="letter_check", with_letters=True)
+    if not _confirm("\nDoes each letter sit on the atom you meant? Make the figure?"):
+        print("Stopped. Fix the letters in CONFIG and run again.")
+        return
+    make_figure(cfg)
 
 
 def load_spectrum(path, solvent_window, solvent_true_ppm):
@@ -195,11 +237,17 @@ def make_figure(cfg=None):
     fig.savefig(cfg["out"], dpi=DPI, bbox_inches="tight")
     plt.close(fig)
     print("saved", Path(cfg["out"]).resolve())
+    if _in_notebook():
+        from IPython.display import Image as IPImage, display
+        display(IPImage(cfg["out"], width=700))
 
 
 if __name__ == "__main__":
-    # python nmr_assigned_figure.py --atoms   (or  %run nmr_assigned_figure.py --atoms  in Jupyter)
+    # python nmr_assigned_figure.py            guided run (check letters, then figure)
+    # python nmr_assigned_figure.py --atoms    numbered structures only
+    # python nmr_assigned_figure.py --yes      skip the confirmation question
+    # (in Jupyter:  %run nmr_assigned_figure.py   with the same options)
     if "--atoms" in sys.argv:
         number_atoms()
     else:
-        make_figure()
+        run()

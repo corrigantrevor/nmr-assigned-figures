@@ -49,32 +49,39 @@ python -m pip install -r requirements.txt
    full spectral width with ppm as the x unit. The file should have two
    columns: ppm and intensity.
 3. **Put your molecule's SMILES in the `CONFIG` block** at the top of
-   `nmr_assigned_figure.py`.
-4. **Number the atoms** and choose your letters (see
-   [Lettering the protons](#lettering-the-protons) below):
+   `nmr_assigned_figure.py`, with an empty `letters={}`.
+4. **Run the script.** Because the letters are empty, it draws each molecule
+   with every atom numbered, lists the atoms that carry hydrogens, and stops.
+5. **Fill in the letters and peak labels** in `CONFIG` (see
+   [Lettering the protons](#lettering-the-protons) below).
+6. **Run the script again.** It shows each structure with `number:letter` on
+   the atoms you lettered and asks:
 
-   ```bash
-   python nmr_assigned_figure.py --atoms
+   ```text
+   Does each letter sit on the atom you meant? Make the figure? [Y/n]
    ```
 
-5. **Fill in the letters and peak labels in `CONFIG`, then make the figure:**
+   Press **Enter** to make the figure, or type **n** to stop and fix the
+   letters.
 
-   ```bash
-   python nmr_assigned_figure.py
-   ```
+```bash
+python nmr_assigned_figure.py            # guided run (steps 4 and 6)
+python nmr_assigned_figure.py --atoms    # numbered structures only
+python nmr_assigned_figure.py --yes      # skip the question (e.g. re-running a finished figure)
+```
 
 ### Running it in JupyterLab
 
 JupyterLab opens a `.py` file in a text editor with no kernel, so **Run** is
-greyed out there. Open a notebook in the same folder instead and use:
+greyed out there. Open a notebook in the same folder instead and run:
 
 ```python
-%run nmr_assigned_figure.py --atoms     # step 4: numbered structures
-%run nmr_assigned_figure.py             # step 5: the figure
-
-from IPython.display import Image       # show the result in the notebook
-Image("GmMA_1H_NMR_assigned.png", width=700)
+%run nmr_assigned_figure.py
 ```
+
+The numbered structures, the letter check and the finished figure all appear
+under the cell, and the yes/no question appears as an input box. The same
+`--atoms` and `--yes` options work, e.g. `%run nmr_assigned_figure.py --yes`.
 
 If you see `No module named 'rdkit'`, run `%pip install rdkit` in a cell and
 restart the kernel (**Kernel ▸ Restart Kernel**). On Anaconda, use
@@ -125,15 +132,10 @@ Paste it into `smiles=` for that molecule. For example, GmMA is
 
 ### Step 2: see the atom numbers
 
-Run
-
-```bash
-python nmr_assigned_figure.py --atoms
-```
-
-(or `%run nmr_assigned_figure.py --atoms` in Jupyter). For each molecule it
-saves `atom_numbers_1.png`, `atom_numbers_2.png`, … with every atom numbered,
-and prints which atoms carry hydrogens:
+Leave `letters={}` empty and run the script (`%run nmr_assigned_figure.py` in
+Jupyter). For each molecule it shows and saves `atom_numbers_1.png`,
+`atom_numbers_2.png`, … with every atom numbered, and prints which atoms carry
+hydrogens:
 
 ![Atom numbers for GmMA](example_atom_numbers.png)
 
@@ -185,8 +187,16 @@ Rules of thumb:
 - **The numbers depend on the SMILES.** If you change the SMILES, run `--atoms`
   again, because the numbering may change.
 
-The script warns you if you letter an atom that has no hydrogens, and stops
-with a message if you give a number that doesn't exist.
+### Step 4: check, then make the figure
+
+Run the script again. Before drawing the figure it shows each structure with
+`number:letter` on the lettered atoms (saved as `letter_check_1.png`, …) and
+prints the same list, for example `atom  7  CH  ->  d`. If every letter is on
+the atom you meant, press **Enter**; otherwise type **n**, fix `letters`, and
+run again.
+
+The script also warns you if you letter an atom that has no hydrogens, and
+stops with a message if you give a number that doesn't exist.
 
 ### Peak label styles
 
