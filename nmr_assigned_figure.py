@@ -6,14 +6,20 @@ Input : an XY text export from MestReNova (two columns: ppm, intensity;
         tab, comma or space separated, no header needed).
 Output: a PNG sized for a full journal page width (7.2 in, 400 dpi).
 
-Requires: python -m pip install numpy pandas matplotlib rdkit
+Requires: python -m pip install numpy pandas matplotlib pillow rdkit
 
-Use   : edit the CONFIG block below, then run
-            python nmr_assigned_figure.py
-        or paste the whole file into a Jupyter cell.
+Workflow
+  1. Put each molecule's SMILES in CONFIG.
+  2. Run  number_atoms()  (or  python nmr_assigned_figure.py --atoms ).
+     It draws every molecule with each atom numbered and saves
+     atom_numbers_1.png, atom_numbers_2.png, ...
+  3. Look at the picture. For every carbon (or O, N) whose protons you want
+     lettered, write   atom number: "letter"   in that molecule's  letters.
+  4. Fill in the peak labels and run  make_figure()  (or  python nmr_assigned_figure.py ).
 """
 from pathlib import Path
 import io
+import sys
 
 import numpy as np
 import pandas as pd
@@ -34,15 +40,14 @@ CONFIG = dict(
     solvent_true_ppm=3.31,                       # CHD2OD = 3.31; DMSO-d5 = 2.50; CHCl3 = 7.26
     xlim=(6.5, 1.0),                             # high ppm on the left, as NMR convention
     clip_at=150,                                 # intensity at which tall peaks are cut off (None = no cut)
-    # structures: SMILES, a SMARTS whose :n map numbers mark the lettered atoms, letters per map number
+    # structures: SMILES, and  letters = {atom number: letter}  using the numbers that
+    # number_atoms() shows. The letter is drawn next to that atom.
     molecules=[
         dict(smiles="C=C(C)C(=O)OCC(O)CO",
-             smarts="[CH2:1]=C([CH3:6])C(=O)O[CH2:3][CH1:4](O)[CH2:5]O",
-             letters={1: "a,b", 6: "f", 3: "c", 4: "d", 5: "e"},
+             letters={0: "a,b", 2: "f", 6: "c", 7: "d", 9: "e"},
              caption="GmMA (2,3-dihydroxypropyl methacrylate)", color="#1F4E9C", x_in=2.7),
         dict(smiles="C=C(C)C(=O)OC(CO)CO",
-             smarts="[CH2]=C([CH3])C(=O)O[CH1:4]([CH2:5]O)[CH2]O",
-             letters={4: "d′", 5: "e′"},
+             letters={6: "d′", 7: "e′"},
              caption="regioisomer (1,3-dihydroxyprop-2-yl methacrylate)", color="#7A4FA0", x_in=5.6),
     ],
     # peak labels: (ppm, text, style)   style: "main", "minor" (purple) or "other" (grey)
@@ -62,6 +67,54 @@ DPI, FIG_W = 400, 7.2           # full page width; use 3.5 for one journal colum
 BOND_PX, FONT_PX = 80, 40       # at 400 dpi: 0.2 in bonds, ~7 pt atom labels
 
 
+def _mol_with_coords(smiles):
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise ValueError(f"RDKit could not read the SMILES: {smiles!r}")
+    rdDepictor.SetPreferCoordGen(True)
+    rdDepictor.Compute2DCoords(mol)
+    return mol
+
+
+def _canvas(mol, pad_bonds=2.6):
+    P = mol.GetConformer().GetPositions()[:, :2]
+    bl = np.mean([np.linalg.norm(P[b.GetBeginAtomIdx()] - P[b.GetEndAtomIdx()]) for b in mol.GetBonds()])
+    w, h = ((P.max(0) - P.min(0)) / bl + pad_bonds) * BOND_PX
+    dr = rdMolDraw2D.MolDraw2DCairo(int(w), int(h))
+    o = dr.drawOptions()
+    o.fixedBondLength, o.fixedFontSize, o.bondLineWidth, o.padding = BOND_PX, FONT_PX, 3, 0.02
+    return dr
+
+
+def number_atoms(cfg=None, prefix="atom_numbers"):
+    """Draw each molecule in CONFIG with every atom numbered.
+
+    Hydrogens are not drawn: number the carbon (or O/N) that carries them.
+    Saves atom_numbers_1.png, atom_numbers_2.png, ... and returns the images,
+    so in Jupyter the last one shows directly under the cell.
+    """
+    cfg = cfg or CONFIG
+    imgs = []
+    for k, m in enumerate(cfg["molecules"], start=1):
+        mol = _mol_with_coords(m["smiles"])
+        dr = _canvas(mol, pad_bonds=3.0)
+        o = dr.drawOptions()
+        o.addAtomIndices = True                  # small number beside every atom
+        o.annotationFontScale = 0.9
+        dr.DrawMolecule(mol)
+        dr.FinishDrawing()
+        img = Image.open(io.BytesIO(dr.GetDrawingText()))
+        path = f"{prefix}_{k}.png"
+        img.save(path)
+        print(f"{path}: {m.get('caption', m['smiles'])}")
+        for a in mol.GetAtoms():
+            nH = a.GetTotalNumHs()
+            if nH:
+                print(f"   atom {a.GetIdx():>2}  {a.GetSymbol()}H{nH if nH > 1 else ''}")
+        imgs.append(img)
+    return imgs[-1] if len(imgs) == 1 else imgs
+
+
 def load_spectrum(path, solvent_window, solvent_true_ppm):
     d = pd.read_csv(path, sep=None, engine="python", header=None, usecols=[0, 1], names=["ppm", "I"])
     d = d.apply(pd.to_numeric, errors="coerce").dropna().sort_values("ppm")
@@ -73,41 +126,35 @@ def load_spectrum(path, solvent_window, solvent_true_ppm):
     return x - shift, y
 
 
-def draw_molecule(smiles, smarts, letters, color):
-    mol = Chem.MolFromSmiles(smiles)
-    rdDepictor.SetPreferCoordGen(True)
-    rdDepictor.Compute2DCoords(mol)
-    P = mol.GetConformer().GetPositions()[:, :2]
-    bl = np.mean([np.linalg.norm(P[b.GetBeginAtomIdx()] - P[b.GetEndAtomIdx()]) for b in mol.GetBonds()])
-    w, h = ((P.max(0) - P.min(0)) / bl + 2.6) * BOND_PX
-    dr = rdMolDraw2D.MolDraw2DCairo(int(w), int(h))
-    o = dr.drawOptions()
-    o.fixedBondLength, o.fixedFontSize, o.bondLineWidth, o.padding = BOND_PX, FONT_PX, 3, 0.02
+def draw_molecule(smiles, letters):
+    mol = _mol_with_coords(smiles)
+    dr = _canvas(mol)
     dr.DrawMolecule(mol)
     dr.FinishDrawing()
     img = np.asarray(Image.open(io.BytesIO(dr.GetDrawingText())).convert("RGB"))
 
-    q = Chem.MolFromSmarts(smarts)
-    match = mol.GetSubstructMatch(q)
     xy = lambda i: np.array([dr.GetDrawCoords(i).x, dr.GetDrawCoords(i).y])
     atoms = np.array([xy(i) for i in range(mol.GetNumAtoms())])
     mids = np.array([(xy(b.GetBeginAtomIdx()) + xy(b.GetEndAtomIdx())) / 2 for b in mol.GetBonds()])
     spots = []
-    for k, qa in enumerate(q.GetAtoms()):
-        n = qa.GetAtomMapNum()
-        if n in letters:
-            c = xy(match[k])
-            # try 24 directions around the atom; keep the one farthest from atoms and bonds
-            cands = [c + 48 * np.array([np.cos(t), np.sin(t)]) for t in np.linspace(0, 2 * np.pi, 24, endpoint=False)]
-            best = max(cands, key=lambda p: min(np.linalg.norm(atoms - p, axis=1).min(),
-                                                np.linalg.norm(mids - p, axis=1).min()))
-            spots.append((best, letters[n]))
+    for idx, letter in letters.items():
+        if not 0 <= idx < mol.GetNumAtoms():
+            raise ValueError(f"atom {idx} does not exist in {smiles!r}; run number_atoms() to see the numbers")
+        if mol.GetAtomWithIdx(idx).GetTotalNumHs() == 0:
+            print(f"warning: atom {idx} in {smiles!r} carries no hydrogens; check letters")
+        c = xy(idx)
+        # try 24 directions around the atom; keep the one farthest from atoms and bonds
+        cands = [c + 48 * np.array([np.cos(t), np.sin(t)]) for t in np.linspace(0, 2 * np.pi, 24, endpoint=False)]
+        best = max(cands, key=lambda p: min(np.linalg.norm(atoms - p, axis=1).min(),
+                                            np.linalg.norm(mids - p, axis=1).min()))
+        spots.append((best, letter))
     return img, spots
 
 
-def make_figure(cfg):
+def make_figure(cfg=None):
+    cfg = cfg or CONFIG
     x, y = load_spectrum(cfg["csv"], cfg["solvent_window"], cfg["solvent_true_ppm"])
-    mols = [(m, *draw_molecule(m["smiles"], m["smarts"], m["letters"], m["color"])) for m in cfg["molecules"]]
+    mols = [(m, *draw_molecule(m["smiles"], m["letters"])) for m in cfg["molecules"]]
     top_h = max(img.shape[0] for _, img, _ in mols) / DPI
     spec_h = 2.6
     H = top_h + spec_h + 0.85
@@ -151,4 +198,8 @@ def make_figure(cfg):
 
 
 if __name__ == "__main__":
-    make_figure(CONFIG)
+    # python nmr_assigned_figure.py --atoms   (or  %run nmr_assigned_figure.py --atoms  in Jupyter)
+    if "--atoms" in sys.argv:
+        number_atoms()
+    else:
+        make_figure()

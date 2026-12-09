@@ -23,8 +23,8 @@ in seconds after reprocessing.
    residual peak you specify.
 3. Draws each structure from SMILES with RDKit at a fixed bond length, so atom
    labels are ~7 pt at the final printed size.
-4. Places a letter next to each proton environment you mark in a SMARTS
-   pattern, choosing the spot farthest from bonds and other atoms.
+4. Places a letter next to each atom you list by number (the script shows you
+   the numbers), choosing the spot farthest from bonds and other atoms.
 5. Plots the spectrum (reversed ppm axis, no intensity axis), optionally
    cutting off tall solvent peaks so small multiplets stay readable.
 6. Puts each peak label just above the tallest point within ±0.03 ppm of the
@@ -48,15 +48,37 @@ python -m pip install -r requirements.txt
    format (the wording varies slightly between MestReNova versions). Export the
    full spectral width with ppm as the x unit. The file should have two
    columns: ppm and intensity.
-3. **Edit the `CONFIG` block** at the top of `nmr_assigned_figure.py`
-   (see below).
-4. **Run it:**
+3. **Put your molecule's SMILES in the `CONFIG` block** at the top of
+   `nmr_assigned_figure.py`.
+4. **Number the atoms** and choose your letters (see
+   [Lettering the protons](#lettering-the-protons) below):
+
+   ```bash
+   python nmr_assigned_figure.py --atoms
+   ```
+
+5. **Fill in the letters and peak labels in `CONFIG`, then make the figure:**
 
    ```bash
    python nmr_assigned_figure.py
    ```
 
-   It also runs if you paste the whole file into a Jupyter cell.
+### Running it in JupyterLab
+
+JupyterLab opens a `.py` file in a text editor with no kernel, so **Run** is
+greyed out there. Open a notebook in the same folder instead and use:
+
+```python
+%run nmr_assigned_figure.py --atoms     # step 4: numbered structures
+%run nmr_assigned_figure.py             # step 5: the figure
+
+from IPython.display import Image       # show the result in the notebook
+Image("GmMA_1H_NMR_assigned.png", width=700)
+```
+
+If you see `No module named 'rdkit'`, run `%pip install rdkit` in a cell and
+restart the kernel (**Kernel ▸ Restart Kernel**). On Anaconda, use
+`%conda install -c conda-forge rdkit` if pip fails.
 
 ## Settings (`CONFIG`)
 
@@ -68,7 +90,7 @@ python -m pip install -r requirements.txt
 | `solvent_true_ppm` | Where that residual should sit | `3.31` |
 | `xlim` | Plotted range, high ppm first | `(6.5, 1.0)` |
 | `clip_at` | Intensity at which tall peaks are cut off (`None` = no cut) | `150` |
-| `molecules` | One entry per structure drawn above the spectrum (see below) | |
+| `molecules` | One entry per structure drawn above the spectrum (see [Lettering the protons](#lettering-the-protons)) | |
 | `peaks` | `(ppm, text, style)` for each label on the spectrum | `(3.874, "d", "main")` |
 | `legend` | Text block for impurity and solvent symbols | `"* ethyl acetate"` |
 
@@ -84,21 +106,87 @@ Common solvent residuals:
 The HDO position moves with temperature and with what is dissolved, so for
 D₂O an internal standard is the safer reference.
 
-### Defining a molecule
+## Lettering the protons
+
+Each molecule needs two things: its **SMILES** and a **`letters`** list that
+says which atom gets which letter.
+
+### Step 1: get the SMILES
+
+The SMILES is a one-line text version of the structure. Easy ways to get it:
+
+- **ChemDraw:** select the structure, then *Edit ▸ Copy As ▸ SMILES*.
+- **MestReNova:** select the drawn structure, then *Copy Special ▸ SMILES*
+  (wording varies by version).
+- **PubChem:** search the compound; the SMILES is under *Names and Identifiers*.
+
+Paste it into `smiles=` for that molecule. For example, GmMA is
+`C=C(C)C(=O)OCC(O)CO`.
+
+### Step 2: see the atom numbers
+
+Run
+
+```bash
+python nmr_assigned_figure.py --atoms
+```
+
+(or `%run nmr_assigned_figure.py --atoms` in Jupyter). For each molecule it
+saves `atom_numbers_1.png`, `atom_numbers_2.png`, … with every atom numbered,
+and prints which atoms carry hydrogens:
+
+![Atom numbers for GmMA](example_atom_numbers.png)
+
+```text
+atom_numbers_1.png: GmMA (2,3-dihydroxypropyl methacrylate)
+   atom  0  CH2
+   atom  2  CH3
+   atom  6  CH2
+   atom  7  CH
+   atom  8  OH
+   atom  9  CH2
+   atom 10  OH
+```
+
+Hydrogens aren't drawn, so **you letter the carbon (or O, N) that carries
+them.** The printed list shows which atoms have hydrogens, so you only need to
+think about those.
+
+### Step 3: write the letters
+
+In that molecule's entry, list `atom number: "letter"`:
 
 ```python
 dict(
-    smiles="C=C(C)C(=O)OCC(O)CO",                                   # the structure
-    smarts="[CH2:1]=C([CH3:6])C(=O)O[CH2:3][CH1:4](O)[CH2:5]O",     # atoms to letter, numbered :1, :3, ...
-    letters={1: "a,b", 6: "f", 3: "c", 4: "d", 5: "e"},             # number -> letter shown
+    smiles="C=C(C)C(=O)OCC(O)CO",
+    letters={0: "a,b",   # vinyl =CH2: two different protons, so two letters
+             2: "f",     # CH3
+             6: "c",     # ester OCH2
+             7: "d",     # CH
+             9: "e"},    # CH2OH
     caption="GmMA (2,3-dihydroxypropyl methacrylate)",
     color="#1F4E9C",
-    x_in=2.7,                                                       # horizontal centre, inches from the left
+    x_in=2.7,            # horizontal centre of the structure, inches from the left
 )
 ```
 
-The SMARTS pattern must match the SMILES. Each atom you want lettered gets a
-map number (`:1`, `:2`, …), and `letters` says which letter goes on that atom.
+Rules of thumb:
+
+- **One letter per proton environment.** Protons that give the same peak share
+  a letter. If a carbon's protons are different from each other (a vinyl
+  `=CH2`, or diastereotopic CH₂ protons that give two peaks), write both
+  letters, e.g. `"a,b"`.
+- **Equivalent groups need only one letter.** In a symmetric molecule, letter
+  one of them.
+- **Leave out atoms you don't want lettered**, such as OH protons that exchange
+  with the solvent.
+- **Use the same letters in `peaks`.** Each letter on the structure should
+  appear on its peak, e.g. `(3.874, "d", "main")`.
+- **The numbers depend on the SMILES.** If you change the SMILES, run `--atoms`
+  again, because the numbering may change.
+
+The script warns you if you letter an atom that has no hydrogens, and stops
+with a message if you give a number that doesn't exist.
 
 ### Peak label styles
 
@@ -133,6 +221,7 @@ map number (`:1`, `:2`, …), and `letters` says which letter goes on that atom.
 | `nmr_assigned_figure.py` | The script |
 | `requirements.txt` | Python packages |
 | `example_GmMA_1H_NMR.png` | Example output (glycerol monomethacrylate in CD₃OD) |
+| `example_atom_numbers.png` | Example of the `--atoms` picture used to choose letters |
 | `LICENSE` | CC0 1.0 Universal public domain dedication |
 
 ## License
