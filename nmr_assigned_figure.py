@@ -57,11 +57,12 @@ CONFIG = dict(
     label_exchangeable=False,                       # True to letter OH / NH protons too
 )
 
-SOLVENTS = {   # residual used for referencing, plus other solvent peaks to label in grey
-    "CD3OD": dict(ref=3.31, window=(3.28, 3.36), label="CD$_3$OD", others={"HDO": (4.70, 4.95)}),
-    "DMSO":  dict(ref=2.50, window=(2.47, 2.54), label="DMSO", others={"H$_2$O": (3.30, 3.36)}),
-    "CDCl3": dict(ref=7.26, window=(7.22, 7.30), label="CHCl$_3$", others={"H$_2$O": (1.50, 1.62)}),
-    "D2O":   dict(ref=4.79, window=(4.60, 5.00), label="HDO", others={}),
+SOLVENTS = {   # residual used for referencing (search window, and the narrow width of the residual
+               # multiplet itself), plus other solvent peaks to label in grey
+    "CD3OD": dict(ref=3.31, window=(3.28, 3.36), core=0.015, label="CD$_3$OD", others={"HDO": (4.70, 4.95)}),
+    "DMSO":  dict(ref=2.50, window=(2.47, 2.54), core=0.015, label="DMSO", others={"H$_2$O": (3.30, 3.36)}),
+    "CDCl3": dict(ref=7.26, window=(7.22, 7.30), core=0.01, label="CHCl$_3$", others={"H$_2$O": (1.50, 1.62)}),
+    "D2O":   dict(ref=4.79, window=(4.60, 5.00), core=0.10, label="HDO", others={}),
 }
 BLUE, GREY = "#1F4E9C", "0.45"
 DPI, FIG_W = 400, 7.2           # full page width; use 3.5 for one journal column
@@ -79,7 +80,14 @@ def load_spectrum(path, solvent):
     s = SOLVENTS[solvent]
     w = (x > s["window"][0]) & (x < s["window"][1])
     if w.any():
-        shift = x[w][np.argmax(y[w])] - s["ref"]
+        # take the peak closest to the expected position, not simply the tallest:
+        # a sample multiplet next to the residual can be taller than it
+        # (smoothed first, so the fine lines of the residual multiplet count as one peak)
+        xw = x[w]
+        yw = gaussian_filter1d(y, 0.004 / abs(np.median(np.diff(x))))[w]
+        pk, _ = signal_peaks(yw, height=0.1 * yw.max())
+        best = pk[np.argmin(np.abs(xw[pk] - s["ref"]))] if len(pk) else np.argmax(yw)
+        shift = xw[best] - s["ref"]
         x = x - shift
         print(f"Re-referenced to {s['ref']} ppm ({solvent}) by {-shift:+.3f} ppm.")
     else:
@@ -132,9 +140,22 @@ def _segments(x, y):
 def find_peaks(x, y, solvent, min_peak):
     """Group the spectrum into multiplets and integrate each one."""
     s = SOLVENTS[solvent]
-    solv = {s["label"]: s["window"], **s["others"]}
-    peaks = []
+    solv = {s["label"]: (s["ref"] - s["core"], s["ref"] + s["core"]), **s["others"]}
+    # a sample multiplet that runs into the solvent residual (e.g. a CH2 at 2.47 in DMSO) is
+    # split off from it: the residual keeps only its own narrow width around the reference
+    c0, c1 = s["ref"] - s["core"], s["ref"] + s["core"]
+    segs = []
     for lo, hi in _segments(x, y):
+        if lo < c0 < hi or lo < c1 < hi:
+            if c0 - lo > 0.02:
+                segs.append((lo, c0))
+            segs.append((max(lo, c0), min(hi, c1)))
+            if hi - c1 > 0.02:
+                segs.append((c1, hi))
+        else:
+            segs.append((lo, hi))
+    peaks = []
+    for lo, hi in segs:
         m = (x >= lo) & (x <= hi)
         area = _trapz(np.clip(y[m], 0, None), x[m])
         if area <= 0:
@@ -449,25 +470,40 @@ def draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend, out, show_n
     for s in ("left", "right", "top"):
         ax.spines[s].set_visible(False)
     ax.set_xlabel("Chemical shift (ppm)")
-    from matplotlib.transforms import offset_copy
+    # labels: letters first, then your own labels, then solvent; each one is placed
+    # above the trace and nudged upwards until it clears the labels already placed
+    todo = []
     for p in peaks:
         if not (min(xlim) < p["top"] < max(xlim)):
             continue
-        ytop = min(p["height"], yt)
-        tr = ax.transData
-        if show_numbers:   # proposal: red peak number on the peak, label stacked above it
-            ax.text(p["top"], ytop + 0.02 * yt, f"#{p['n']}", color="#B03A2E", fontsize=7,
-                    ha="center", va="bottom")
-            tr = offset_copy(ax.transData, fig=fig, y=9, units="points")
+        if show_numbers:
+            todo.append((0, p, f"#{p['n']}", dict(color="#B03A2E", fontsize=7)))
         if p["n"] in peak_text:
-            ax.text(p["top"], ytop + 0.02 * yt, ",".join(peak_text[p["n"]]), color=BLUE, fontsize=10,
-                    fontweight="bold", ha="center", va="bottom", transform=tr)
-        elif p["solvent"]:
-            ax.text(p["top"], ytop + 0.02 * yt, p["solvent"], color=GREY, fontsize=7, ha="center", va="bottom",
-                    transform=tr)
+            todo.append((1, p, ",".join(peak_text[p["n"]]), dict(color=BLUE, fontsize=10, fontweight="bold")))
         elif p["n"] in labels:
-            ax.text(p["top"], ytop + 0.02 * yt, labels[p["n"]], color=GREY, fontsize=9, ha="center", va="bottom",
-                    transform=tr)
+            todo.append((2, p, labels[p["n"]], dict(color=GREY, fontsize=9)))
+        elif p["solvent"]:
+            todo.append((3, p, p["solvent"], dict(color=GREY, fontsize=7)))
+    renderer = fig.canvas.get_renderer()
+    to_data = ax.transData.inverted()
+    yc = np.minimum(y, yt)
+    placed = []
+    for _, p, text, style in sorted(todo, key=lambda t: t[0]):
+        ypos = min(p["height"], yt) + 0.02 * yt
+        t = ax.text(p["top"], ypos, text, ha="center", va="bottom", **style)
+        for _ in range(12):
+            bb = t.get_window_extent(renderer).expanded(1.05, 1.1)
+            (x0, y0), (x1, _) = to_data.transform([[bb.x0, bb.y0], [bb.x1, bb.y1]])
+            span = (x >= min(x0, x1)) & (x <= max(x0, x1))
+            under = yc[span].max() if span.any() else 0
+            if under > y0:                          # sits on the trace: lift it clear
+                ypos += under - y0 + 0.01 * yt
+            elif any(bb.overlaps(q) for q in placed):
+                ypos += 0.07 * yt                   # overlaps another label: move up
+            else:
+                break
+            t.set_y(ypos)
+        placed.append(t.get_window_extent(renderer))
     if leg_lines:
         fig.text(0.1 / FIG_W, 0.06 / H, "\n".join(leg_lines), ha="left", va="bottom", fontsize=7, color=GREY)
     fig.savefig(out, dpi=DPI, bbox_inches="tight")

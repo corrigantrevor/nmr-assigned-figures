@@ -58,6 +58,11 @@ cell and restart the kernel. On Anaconda, if pip fails for RDKit, use
    (JupyterLab opens `.py` files in a text editor where **Run** is greyed out;
    run them from a notebook cell as above.)
 
+   **Save the file (Ctrl+S, or Cmd+S on a Mac) after editing `CONFIG`.** `%run`
+   reads the file from disk, so unsaved edits are ignored and you get the
+   previous molecule again. In JupyterLab an unsaved file shows a dot (●) on
+   its tab.
+
 5. **Check the proposal and press Enter**, or type corrections (next section).
 
 ## What happens when you run it
@@ -65,7 +70,9 @@ cell and restart the kernel. On Anaconda, if pip fails for RDKit, use
 ### 1. The proposal
 
 The script prints two tables and shows a proposal figure, with every peak
-numbered in red underneath:
+numbered in red (#1, #2, …) and the proposed letter above it:
+
+![Proposal figure](example_proposal.png)
 
 ```text
 Proton environments
