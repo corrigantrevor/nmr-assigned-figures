@@ -1,253 +1,622 @@
 """
-Assigned 1H NMR figure: structure with lettered protons above a spectrum with
-matching letters on the peaks.
+Assigned 1H NMR figure, with the assignment proposed for you.
 
-Input : an XY text export from MestReNova (two columns: ppm, intensity;
-        tab, comma or space separated, no header needed).
-Output: a PNG sized for a full journal page width (7.2 in, 400 dpi).
+You give the script three things: the spectrum (a MestReNova XY export), the
+structure (SMILES, or a .mol file saved from MestReNova or ChemDraw) and the
+NMR solvent. It then
 
-Requires: python -m pip install numpy pandas matplotlib pillow rdkit
+  1. re-references the spectrum to the solvent residual,
+  2. finds the proton environments in the structure (symmetry-equivalent
+     protons share a letter) and letters them a, b, c ... from high to low ppm,
+  3. picks and integrates the peaks,
+  4. proposes which letter belongs on which peak (by estimated shift and by
+     number of protons), shows the proposal, and asks you to accept or correct it,
+  5. draws the finished figure (7.2 in wide, 400 dpi).
 
-Workflow (in Jupyter use  %run nmr_assigned_figure.py ; in a terminal  python nmr_assigned_figure.py )
-  1. Put each molecule's SMILES in CONFIG and leave its  letters={}  empty.
-  2. Run the script. With empty letters it draws every molecule with each atom
-     numbered (atom_numbers_1.png, ...), lists the atoms that carry hydrogens,
-     and stops.
-  3. For every carbon (or O, N) whose protons you want lettered, write
-     atom number: "letter"   in that molecule's  letters,  and fill in the peak labels.
-  4. Run the script again. It shows each structure with "number:letter" on the
-     lettered atoms, asks you to confirm, then makes the figure.
-     Add  --yes  to skip the question;  --atoms  only draws the numbered structures.
+Your answers are saved next to the CSV, so the next run can reuse them.
+
+Run:  python nmr_assigned_figure.py          (in Jupyter:  %run nmr_assigned_figure.py )
+      add  --yes  to accept the proposal or saved answers without questions.
+
+Requires: python -m pip install numpy pandas scipy matplotlib pillow rdkit
 """
-from pathlib import Path
 import io
+import json
+import re
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from PIL import Image
+from scipy.ndimage import gaussian_filter1d, uniform_filter1d
+from scipy.optimize import linear_sum_assignment
+from scipy.signal import find_peaks as signal_peaks
 from rdkit import Chem
 from rdkit.Chem import rdDepictor
 from rdkit.Chem.Draw import rdMolDraw2D
 
+def _trapz(yv, xv):
+    """Trapezoid-rule area; written out so it works with every NumPy version
+    (NumPy 2 renamed np.trapz to np.trapezoid and later removed the old name)."""
+    yv, xv = np.asarray(yv, float), np.asarray(xv, float)
+    return float(np.sum((yv[1:] + yv[:-1]) * np.diff(xv)) / 2)
+
 # ----------------------------------------------------------------------------
-# CONFIG: everything specific to one spectrum lives here
+# CONFIG: the only part you need to edit
 # ----------------------------------------------------------------------------
 CONFIG = dict(
-    csv="20240815_TC29_H_MeOD.1.fid.csv",       # MestReNova XY export
-    out="GmMA_1H_NMR_assigned.png",
-    # referencing: where the solvent residual sits in the file vs. where it should be
-    solvent_window=(3.30, 3.34),                 # search window for the residual peak
-    solvent_true_ppm=3.31,                       # CHD2OD = 3.31; DMSO-d5 = 2.50; CHCl3 = 7.26
-    xlim=(6.5, 1.0),                             # high ppm on the left, as NMR convention
-    clip_at=150,                                 # intensity at which tall peaks are cut off (None = no cut)
-    # structures: SMILES, and  letters = {atom number: letter}  using the numbers that
-    # number_atoms() shows. The letter is drawn next to that atom.
-    molecules=[
-        dict(smiles="C=C(C)C(=O)OCC(O)CO",
-             letters={0: "a,b", 2: "f", 6: "c", 7: "d", 9: "e"},
-             caption="GmMA (2,3-dihydroxypropyl methacrylate)", color="#1F4E9C", x_in=2.7),
-        dict(smiles="C=C(C)C(=O)OC(CO)CO",
-             letters={6: "d′", 7: "e′"},
-             caption="regioisomer (1,3-dihydroxyprop-2-yl methacrylate)", color="#7A4FA0", x_in=5.6),
-    ],
-    # peak labels: (ppm, text, style)   style: "main", "minor" (purple) or "other" (grey)
-    peaks=[(6.141, "a", "main"), (5.634, "b", "main"), (4.18, "c", "main"),
-           (3.874, "d", "main"), (3.585, "e", "main"), (1.946, "f", "main"),
-           (4.948, "d′", "minor"), (3.718, "e′", "minor"),
-           (4.822, "HDO", "other"), (3.31, "MeOD", "other"),
-           (2.014, "*", "other"), (1.238, "*", "other"),
-           (2.835, "◊", "other"), (2.674, "◊", "other")],
-    legend="* ethyl acetate\n◊ glycidyl methacrylate (residual)",
+    csv="20240815_TC29_H_MeOD.1.fid.csv",           # MestReNova XY export (ppm, intensity)
+    structure="C=C(C)C(=O)OCC(O)CO",                # SMILES, or a .mol file name
+    name="GmMA (2,3-dihydroxypropyl methacrylate)",  # caption under the structure
+    solvent="CD3OD",                                # CD3OD, DMSO, CDCl3 or D2O
+    out="GmMA_1H_NMR_assigned.png",                 # .png, .pdf or .svg
+    xlim=None,                                      # e.g. (6.5, 1.0); None = automatic
+    min_peak=0.02,                                  # ignore peaks smaller than this fraction of the largest
+    label_exchangeable=False,                       # True to letter OH / NH protons too
 )
 
-STYLE = {"main": dict(color="#1F4E9C", fontsize=10, fontweight="bold"),
-         "minor": dict(color="#7A4FA0", fontsize=10, fontweight="bold"),
-         "other": dict(color="0.45", fontsize=7, fontweight="normal")}
+SOLVENTS = {   # residual used for referencing, plus other solvent peaks to label in grey
+    "CD3OD": dict(ref=3.31, window=(3.28, 3.36), label="CD$_3$OD", others={"HDO": (4.70, 4.95)}),
+    "DMSO":  dict(ref=2.50, window=(2.47, 2.54), label="DMSO", others={"H$_2$O": (3.30, 3.36)}),
+    "CDCl3": dict(ref=7.26, window=(7.22, 7.30), label="CHCl$_3$", others={"H$_2$O": (1.50, 1.62)}),
+    "D2O":   dict(ref=4.79, window=(4.60, 5.00), label="HDO", others={}),
+}
+BLUE, GREY = "#1F4E9C", "0.45"
 DPI, FIG_W = 400, 7.2           # full page width; use 3.5 for one journal column
 BOND_PX, FONT_PX = 80, 40       # at 400 dpi: 0.2 in bonds, ~7 pt atom labels
 
 
-def _mol_with_coords(smiles):
-    mol = Chem.MolFromSmiles(smiles)
+# ----------------------------------------------------------------------------
+# spectrum
+# ----------------------------------------------------------------------------
+def load_spectrum(path, solvent):
+    d = pd.read_csv(path, sep=None, engine="python", header=None, usecols=[0, 1], names=["ppm", "I"])
+    d = d.apply(pd.to_numeric, errors="coerce").dropna().sort_values("ppm")
+    x, y = d.ppm.to_numpy(), d.I.to_numpy()
+    y = y - np.median(y)
+    s = SOLVENTS[solvent]
+    w = (x > s["window"][0]) & (x < s["window"][1])
+    if w.any():
+        shift = x[w][np.argmax(y[w])] - s["ref"]
+        x = x - shift
+        print(f"Re-referenced to {s['ref']} ppm ({solvent}) by {-shift:+.3f} ppm.")
+    else:
+        print(f"Solvent residual not found in the exported range; spectrum left as exported.")
+    return x, y
+
+
+def _segments(x, y):
+    """Split the spectrum into multiplets.
+
+    1. Stretches where the signal rises clearly above the baseline.
+    2. Inside a stretch, cut at deep valleys of a smoothed trace, so neighbouring
+       multiplets separate while the lines of one multiplet stay together.
+    3. Re-join two touching pieces whose centres are closer than a large J
+       (0.06 ppm), e.g. the two halves of one doublet of doublets.
+    """
+    step = abs(np.median(np.diff(x)))
+    noise = 1.4826 * np.median(np.abs(y - np.median(y)))
+    sm = uniform_filter1d(y, max(3, int(0.002 / step)))
+    T = max(8 * noise, 0.002 * np.percentile(sm, 99.97))
+    on = sm > T
+    edges = np.flatnonzero(np.diff(np.r_[0, on.astype(int), 0]))
+    runs = []
+    for a, b in zip(edges[::2], edges[1::2] - 1):
+        if runs and x[a] - x[runs[-1][1]] < 0.02:
+            runs[-1] = (runs[-1][0], b)
+        else:
+            runs.append((a, b))
+    g = gaussian_filter1d(y, 0.008 / step)
+    pieces = []
+    for a, b in runs:
+        seg = g[a:b + 1]
+        pk, _ = signal_peaks(seg, height=T, prominence=max(3 * T, 0.02 * seg.max()))
+        cuts = [l + int(np.argmin(seg[l:r + 1])) for l, r in zip(pk[:-1], pk[1:])
+                if seg[l + int(np.argmin(seg[l:r + 1]))] < 0.5 * min(seg[l], seg[r])]
+        bounds = [0] + cuts + [len(seg) - 1]
+        run_pieces = [[a + s, a + e] for s, e in zip(bounds[:-1], bounds[1:])]
+        centre = lambda p: np.sum(x[p[0]:p[1] + 1] * np.clip(y[p[0]:p[1] + 1], 0, None)) / \
+            max(np.sum(np.clip(y[p[0]:p[1] + 1], 0, None)), 1e-12)
+        joined = [run_pieces[0]]
+        for p in run_pieces[1:]:
+            if abs(centre(p) - centre(joined[-1])) < 0.06:
+                joined[-1] = [joined[-1][0], p[1]]
+            else:
+                joined.append(p)
+        pieces += [(x[s] - (0.005 if s == a else 0), x[e] + (0.005 if e == b else 0)) for s, e in joined]
+    return pieces
+
+
+def find_peaks(x, y, solvent, min_peak):
+    """Group the spectrum into multiplets and integrate each one."""
+    s = SOLVENTS[solvent]
+    solv = {s["label"]: s["window"], **s["others"]}
+    peaks = []
+    for lo, hi in _segments(x, y):
+        m = (x >= lo) & (x <= hi)
+        area = _trapz(np.clip(y[m], 0, None), x[m])
+        if area <= 0:
+            continue
+        centre = float(np.sum(x[m] * np.clip(y[m], 0, None)) / np.sum(np.clip(y[m], 0, None)))
+        top = float(x[m][np.argmax(y[m])])
+        kind = next((name for name, (a, b) in solv.items() if a <= top <= b), None)
+        peaks.append(dict(lo=float(lo), hi=float(hi), centre=centre, top=top, height=float(y[m].max()),
+                          area=float(area), solvent=kind))
+    biggest = max((p["area"] for p in peaks if not p["solvent"]), default=1.0)
+    peaks = [p for p in peaks if p["solvent"] or p["area"] >= min_peak * biggest]
+    peaks.sort(key=lambda p: -p["centre"])
+    for n, p in enumerate(peaks, start=1):
+        p["n"] = n
+    return peaks
+
+
+# ----------------------------------------------------------------------------
+# structure: proton environments and rough shift estimates
+# ----------------------------------------------------------------------------
+def load_structure(s):
+    mol = Chem.MolFromMolFile(s) if str(s).lower().endswith((".mol", ".sdf")) else Chem.MolFromSmiles(s)
     if mol is None:
-        raise ValueError(f"RDKit could not read the SMILES: {smiles!r}")
+        raise ValueError(f"RDKit could not read the structure: {s!r}")
     rdDepictor.SetPreferCoordGen(True)
     rdDepictor.Compute2DCoords(mol)
     return mol
 
 
-def _canvas(mol, pad_bonds=2.6):
+def _carbonyl(a):        # C=O or C=S carbon
+    return a.GetSymbol() == "C" and any(
+        b.GetBondType() == Chem.BondType.DOUBLE and b.GetOtherAtom(a).GetSymbol() in ("O", "S")
+        for b in a.GetBonds())
+
+
+def _nitrile(a):
+    return a.GetSymbol() == "C" and any(b.GetBondType() == Chem.BondType.TRIPLE for b in a.GetBonds())
+
+
+def _alkene(a):          # C=C carbon
+    return a.GetSymbol() == "C" and not a.GetIsAromatic() and any(
+        b.GetBondType() == Chem.BondType.DOUBLE and b.GetOtherAtom(a).GetSymbol() == "C" for b in a.GetBonds())
+
+
+def _alpha(nb, a):
+    """Shift increment for protons on atom a from its neighbour nb (rough additivity rules)."""
+    s = nb.GetSymbol()
+    others = [n for n in nb.GetNeighbors() if n.GetIdx() != a.GetIdx()]
+    if s == "O":
+        return 2.8 if any(_carbonyl(n) for n in others) else 2.2
+    if s == "N":
+        return 1.9 if any(_carbonyl(n) for n in others) else 1.4
+    if s == "S":
+        return 2.0 if any(_carbonyl(n) for n in others) else 1.2
+    if s in ("F", "Cl", "Br", "I"):
+        return {"F": 3.0, "Cl": 2.1, "Br": 2.0, "I": 1.9}[s]
+    if s == "C":
+        if _carbonyl(nb):
+            return 0.9
+        if nb.GetIsAromatic():
+            return 1.3
+        if _nitrile(nb):
+            return 1.0
+        if _alkene(nb):
+            return 0.7
+    return 0.0
+
+
+def _beta(nb, a):
+    """Smaller increment from groups two bonds away (only through a carbon neighbour)."""
+    inc = 0.0
+    if nb.GetSymbol() != "C":
+        return inc
+    for n2 in nb.GetNeighbors():
+        if n2.GetIdx() == a.GetIdx():
+            continue
+        s = n2.GetSymbol()
+        if s == "O":   # ester/acyloxy O shifts more than OH or ether O
+            inc += 0.25 if any(_carbonyl(n3) for n3 in n2.GetNeighbors() if n3.GetIdx() != nb.GetIdx()) else 0.1
+        elif s == "N":
+            inc += 0.2
+        elif s in ("S", "Cl", "Br", "I"):
+            inc += 0.4
+        elif _nitrile(n2):
+            inc += 0.4
+        elif _carbonyl(n2) or n2.GetIsAromatic():
+            inc += 0.2
+    return inc
+
+
+def estimate_shifts(a):
+    """Rough 1H shift(s) for the protons on atom a; two values for a terminal =CH2."""
+    s, nH = a.GetSymbol(), a.GetTotalNumHs()
+    if s == "O":
+        return [11.5] if any(_carbonyl(n) for n in a.GetNeighbors()) else [4.5]
+    if s == "N":
+        return [7.5] if any(_carbonyl(n) for n in a.GetNeighbors()) else [2.5]
+    if s != "C":
+        return [2.0]
+    if a.GetIsAromatic():
+        return [7.2]
+    if _carbonyl(a):
+        return [9.7]
+    if _alkene(a):
+        partner = next(b.GetOtherAtom(a) for b in a.GetBonds() if b.GetBondType() == Chem.BondType.DOUBLE)
+        conj = any(_carbonyl(n) for n in partner.GetNeighbors() if n.GetIdx() != a.GetIdx()) or \
+            any(_carbonyl(n) for n in a.GetNeighbors())
+        if nH == 2:
+            if conj:
+                return [6.35, 5.85] if partner.GetTotalNumHs() else [6.1, 5.6]
+            return [5.0, 4.9]
+        return [6.1] if conj else [5.4]
+    base = {3: 0.9, 2: 1.3, 1: 1.5}.get(nH, 1.5)
+    incs = sorted((_alpha(nb, a) for nb in a.GetNeighbors()), reverse=True)
+    est = base + sum(v * (0.7 if k else 1.0) for k, v in enumerate(incs))
+    est += sum(_beta(nb, a) for nb in a.GetNeighbors())
+    return [round(est, 2)]
+
+
+def environments(mol, label_exchangeable):
+    """One entry per distinct proton environment, lettered a, b, c ... by estimated shift."""
+    ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False))
+    groups = {}
+    for a in mol.GetAtoms():
+        nH = a.GetTotalNumHs()
+        if not nH or (a.GetSymbol() in ("O", "N", "S") and not label_exchangeable):
+            continue
+        ests = estimate_shifts(a)
+        for k, est in enumerate(ests):
+            key = (ranks[a.GetIdx()], k)
+            g = groups.setdefault(key, dict(atoms=[], nH=0, est=est, sub=k, nsub=len(ests)))
+            g["atoms"].append(a.GetIdx())
+            g["nH"] += nH // len(ests)
+    envs = sorted(groups.values(), key=lambda g: -g["est"])
+    for k, e in enumerate(envs):
+        e["letter"] = chr(ord("a") + k)
+        at = mol.GetAtomWithIdx(e["atoms"][0])
+        e["what"] = f"{at.GetSymbol()}H{at.GetTotalNumHs() if at.GetTotalNumHs() > 1 else ''}" + \
+                    (" (one of =CH2)" if e["nsub"] == 2 else "") + \
+                    (f" x{len(e['atoms'])}" if len(e["atoms"]) > 1 else "")
+    return envs
+
+
+# ----------------------------------------------------------------------------
+# proposal: match letters to peaks
+# ----------------------------------------------------------------------------
+def propose(envs, peaks):
+    """Choose a peak (or two neighbouring peaks, for a CH2/CH3) for each letter.
+
+    Scores each pairing by how far the peak is from the estimated shift and how
+    far its integral is from the letter's proton count, rewards accounting for
+    the large peaks, and solves for the best overall set with no peak used twice.
+    """
+    cand = [p for p in peaks if not p["solvent"]]
+    if not cand or not envs:
+        return {}, 1.0
+    est = np.array([e["est"] for e in envs])
+    nH = np.array([e["nH"] for e in envs], float)
+    # first guess of the integral per proton, from a simple shift-only pairing
+    obs = np.array([p["centre"] for p in cand])
+    area = np.array([p["area"] for p in cand])
+    r, c = linear_sum_assignment(np.abs(est[:, None] - obs[None, :]))
+    scale = float(np.median(area[c] / nH[r]))
+
+    # options: single peaks, and two neighbouring peaks together (for nH >= 2)
+    opts = [[k] for k in range(len(cand))]
+    for k in range(len(cand) - 1):
+        if abs(cand[k]["centre"] - cand[k + 1]["centre"]) < 0.25:
+            opts.append([k, k + 1])
+
+    def solve(scale):
+        rows, costs = [], []
+        for i, e in enumerate(envs):
+            for o in opts:
+                if len(o) == 2 and e["nH"] < 2:
+                    continue
+                a = sum(cand[k]["area"] for k in o)
+                ctr = sum(cand[k]["centre"] * cand[k]["area"] for k in o) / a
+                H = a / scale
+                cost = abs(e["est"] - ctr) / 0.4 + abs(np.log(H / e["nH"])) / np.log(2) \
+                    + (0.65 if len(o) == 2 else 0.0) - 4.0 - 1.0 * min(H, 2 * e["nH"])
+                rows.append((i, o))
+                costs.append(cost)
+        try:
+            from scipy.optimize import milp, LinearConstraint, Bounds
+            n = len(rows)
+            A_env = np.zeros((len(envs), n))
+            A_peak = np.zeros((len(cand), n))
+            for j, (i, o) in enumerate(rows):
+                A_env[i, j] = 1
+                for k in o:
+                    A_peak[k, j] = 1
+            res = milp(np.array(costs), integrality=np.ones(n), bounds=Bounds(0, 1),
+                       constraints=[LinearConstraint(A_env, 0, 1), LinearConstraint(A_peak, 0, 1)])
+            chosen = [rows[j] for j in np.flatnonzero(res.x > 0.5)] if res.success else []
+        except ImportError:   # older SciPy: single peaks only
+            M = np.full((len(envs), len(cand)), 1e6)
+            for (i, o), cst in zip(rows, costs):
+                if len(o) == 1:
+                    M[i, o[0]] = cst
+            rr, cc = linear_sum_assignment(M)
+            chosen = [(i, [k]) for i, k in zip(rr, cc) if M[i, k] < 0]
+        return chosen
+
+    for _ in range(3):
+        chosen = solve(scale)
+        if not chosen:
+            break
+        ratios = [sum(cand[k]["area"] for k in o) / envs[i]["nH"] for i, o in chosen]
+        scale = float(np.median(ratios))
+    assign = {envs[i]["letter"]: [cand[k]["n"] for k in o] for i, o in chosen}
+    return assign, scale
+
+
+def show_table(envs, peaks, assign, labels, scale):
+    by_peak = {}
+    for L, ns in assign.items():
+        for n in ns:
+            by_peak.setdefault(n, []).append(L)
+    print("\nProton environments")
+    print("  letter  protons                 nH   est. ppm  ->  peak")
+    for e in envs:
+        ns = assign.get(e["letter"], [])
+        print(f"  {e['letter']:<6}  {e['what']:<22} {e['nH']:>3}   {e['est']:>6.2f}   ->  "
+              f"{', '.join(f'#{n}' for n in ns) if ns else '(none)'}")
+    print("\nPeaks")
+    print("  peak   ppm    range          H (from integral)   label")
+    for p in peaks:
+        lab = ", ".join(by_peak.get(p["n"], [])) or labels.get(p["n"], "")
+        if p["solvent"]:
+            lab = f"{p['solvent']} (solvent)".replace("$", "").replace("_", "")
+        H = "" if p["solvent"] else f"{p['area'] / scale:6.2f}"
+        print(f"  #{p['n']:<4} {p['centre']:5.2f}   {p['hi']:5.2f}-{p['lo']:<5.2f}   {H:>10}          {lab}")
+
+
+# ----------------------------------------------------------------------------
+# drawing
+# ----------------------------------------------------------------------------
+def draw_structure(mol, envs):
     P = mol.GetConformer().GetPositions()[:, :2]
     bl = np.mean([np.linalg.norm(P[b.GetBeginAtomIdx()] - P[b.GetEndAtomIdx()]) for b in mol.GetBonds()])
-    w, h = ((P.max(0) - P.min(0)) / bl + pad_bonds) * BOND_PX
+    w, h = ((P.max(0) - P.min(0)) / bl + 2.6) * BOND_PX
     dr = rdMolDraw2D.MolDraw2DCairo(int(w), int(h))
     o = dr.drawOptions()
     o.fixedBondLength, o.fixedFontSize, o.bondLineWidth, o.padding = BOND_PX, FONT_PX, 3, 0.02
-    return dr
-
-
-def _in_notebook():
-    return "ipykernel" in sys.modules
-
-
-def _show(img):
-    """Show a picture under the cell when running in Jupyter."""
-    if _in_notebook():
-        from IPython.display import display
-        display(img)
-
-
-def number_atoms(cfg=None, prefix="atom_numbers", with_letters=False):
-    """Draw each molecule in CONFIG with every atom numbered.
-
-    Hydrogens are not drawn: number the carbon (or O/N) that carries them.
-    With with_letters=True, lettered atoms show "number:letter" so you can check
-    that each letter sits on the atom you meant.
-    Saves <prefix>_1.png, <prefix>_2.png, ... and shows them in Jupyter.
-    """
-    cfg = cfg or CONFIG
-    for k, m in enumerate(cfg["molecules"], start=1):
-        mol = _mol_with_coords(m["smiles"])
-        letters = m.get("letters", {}) if with_letters else {}
-        for a in mol.GetAtoms():
-            i = a.GetIdx()
-            a.SetProp("atomNote", f"{i}:{letters[i]}" if i in letters else str(i))
-        dr = _canvas(mol, pad_bonds=3.0)
-        o = dr.drawOptions()
-        o.annotationFontScale = 0.9
-        dr.DrawMolecule(mol)
-        dr.FinishDrawing()
-        img = Image.open(io.BytesIO(dr.GetDrawingText()))
-        path = f"{prefix}_{k}.png"
-        img.save(path)
-        print(f"\n{path}: {m.get('caption', m['smiles'])}")
-        for a in mol.GetAtoms():
-            nH = a.GetTotalNumHs()
-            if nH:
-                i = a.GetIdx()
-                tag = f"  ->  {letters[i]}" if i in letters else ""
-                print(f"   atom {i:>2}  {a.GetSymbol()}H{nH if nH > 1 else ''}{tag}")
-        _show(img)
-
-
-def _confirm(question):
-    """Ask yes/no in a terminal or a Jupyter cell; skip when nobody can answer."""
-    if "--yes" in sys.argv:
-        return True
-    if not (_in_notebook() or sys.stdin.isatty()):
-        return True
-    answer = input(f"{question} [Y/n] ").strip().lower()
-    return answer in ("", "y", "yes")
-
-
-def run(cfg=None):
-    """Guided run: number the atoms, check the letters, then make the figure."""
-    cfg = cfg or CONFIG
-    if any(not m.get("letters") for m in cfg["molecules"]):
-        number_atoms(cfg)
-        print("\nSome molecules have no letters yet. Use the atom numbers above to fill in")
-        print("  letters={atom number: \"letter\", ...}  for each molecule in CONFIG, then run again.")
-        return
-    number_atoms(cfg, prefix="letter_check", with_letters=True)
-    if not _confirm("\nDoes each letter sit on the atom you meant? Make the figure?"):
-        print("Stopped. Fix the letters in CONFIG and run again.")
-        return
-    make_figure(cfg)
-
-
-def load_spectrum(path, solvent_window, solvent_true_ppm):
-    d = pd.read_csv(path, sep=None, engine="python", header=None, usecols=[0, 1], names=["ppm", "I"])
-    d = d.apply(pd.to_numeric, errors="coerce").dropna().sort_values("ppm")
-    x, y = d.ppm.to_numpy(), d.I.to_numpy()
-    y = y - np.median(y)                                  # baseline to ~0
-    w = (x > solvent_window[0]) & (x < solvent_window[1])
-    shift = x[w][np.argmax(y[w])] - solvent_true_ppm      # re-reference to the solvent residual
-    print(f"re-referenced by {-shift:+.3f} ppm")
-    return x - shift, y
-
-
-def draw_molecule(smiles, letters):
-    mol = _mol_with_coords(smiles)
-    dr = _canvas(mol)
     dr.DrawMolecule(mol)
     dr.FinishDrawing()
     img = np.asarray(Image.open(io.BytesIO(dr.GetDrawingText())).convert("RGB"))
-
     xy = lambda i: np.array([dr.GetDrawCoords(i).x, dr.GetDrawCoords(i).y])
     atoms = np.array([xy(i) for i in range(mol.GetNumAtoms())])
     mids = np.array([(xy(b.GetBeginAtomIdx()) + xy(b.GetEndAtomIdx())) / 2 for b in mol.GetBonds()])
+    per_atom = {}
+    for e in envs:
+        per_atom.setdefault(e["atoms"][0], []).append(e["letter"])
     spots = []
-    for idx, letter in letters.items():
-        if not 0 <= idx < mol.GetNumAtoms():
-            raise ValueError(f"atom {idx} does not exist in {smiles!r}; run number_atoms() to see the numbers")
-        if mol.GetAtomWithIdx(idx).GetTotalNumHs() == 0:
-            print(f"warning: atom {idx} in {smiles!r} carries no hydrogens; check letters")
+    for idx, letters in per_atom.items():
         c = xy(idx)
-        # try 24 directions around the atom; keep the one farthest from atoms and bonds
         cands = [c + 48 * np.array([np.cos(t), np.sin(t)]) for t in np.linspace(0, 2 * np.pi, 24, endpoint=False)]
         best = max(cands, key=lambda p: min(np.linalg.norm(atoms - p, axis=1).min(),
                                             np.linalg.norm(mids - p, axis=1).min()))
-        spots.append((best, letter))
+        spots.append((best, ",".join(letters)))
     return img, spots
 
 
-def make_figure(cfg=None):
-    cfg = cfg or CONFIG
-    x, y = load_spectrum(cfg["csv"], cfg["solvent_window"], cfg["solvent_true_ppm"])
-    mols = [(m, *draw_molecule(m["smiles"], m["letters"])) for m in cfg["molecules"]]
-    top_h = max(img.shape[0] for _, img, _ in mols) / DPI
+def draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend, out, show_numbers=False):
+    img, spots = draw_structure(mol, envs)
+    by_n = {p["n"]: p for p in peaks}
+    peak_text = {}
+    for L, ns in assign.items():
+        for n in ns:
+            peak_text.setdefault(n, []).append(L)
+    used = peaks if show_numbers else \
+        [p for p in peaks if p["n"] in peak_text or p["n"] in labels or p["solvent"]]
+    if cfg.get("xlim"):
+        xlim = cfg["xlim"]
+    else:
+        lo = min(p["lo"] for p in used) if used else x.min()
+        hi = max(p["hi"] for p in used) if used else x.max()
+        xlim = (np.ceil((hi + 0.25) * 2) / 2, np.floor((lo - 0.25) * 2) / 2)
+    lettered = sorted((by_n[n]["height"] for n in peak_text if n in by_n), reverse=True)
+    if not lettered:
+        yt = max(p["height"] for p in peaks)
+    elif len(lettered) > 1 and lettered[0] > 1.8 * lettered[1]:
+        yt = 1.25 * lettered[1]      # one peak (often a CH3) towers over the rest: cut it off
+    else:
+        yt = 1.1 * lettered[0]
+
     spec_h = 2.6
-    H = top_h + spec_h + 0.85
+    top_h = img.shape[0] / DPI
+    leg_lines = [f"{k}  {v}" for k, v in legend.items()] if legend else []
+    leg_h = 0.16 * len(leg_lines) + (0.08 if leg_lines else 0)   # legend goes under the axis
+    bottom = 0.5 + leg_h
+    H = top_h + spec_h + 0.35 + bottom
     plt.rcParams.update({"font.size": 9, "axes.labelsize": 9, "xtick.labelsize": 7})
     fig = plt.figure(figsize=(FIG_W, H))
+    yb = bottom + spec_h + 0.2
+    w_in = img.shape[1] / DPI
+    a = fig.add_axes([(FIG_W / 2 - w_in / 2) / FIG_W, yb / H, w_in / FIG_W, top_h / H])
+    a.imshow(img)
+    a.axis("off")
+    for p, s in spots:
+        a.text(p[0], p[1], s, color=BLUE, fontsize=10, fontweight="bold", ha="center", va="center")
+    if cfg.get("name"):
+        fig.text(0.5, (yb - 0.02) / H, cfg["name"], ha="center", va="top", fontsize=8)
 
-    # structures, placed 1:1 at 400 dpi so their labels stay ~7 pt
-    yb = spec_h + 0.7
-    for m, img, spots in mols:
-        w_in, h_in = img.shape[1] / DPI, img.shape[0] / DPI
-        a = fig.add_axes([(m["x_in"] - w_in / 2) / FIG_W, yb / H, w_in / FIG_W, h_in / H])
-        a.imshow(img)
-        a.axis("off")
-        for p, s in spots:
-            a.text(p[0], p[1], s, color=m["color"], fontsize=10, fontweight="bold", ha="center", va="center")
-        fig.text(m["x_in"] / FIG_W, (yb - 0.02) / H, m["caption"], ha="center", va="top", fontsize=8,
-                 color="black" if m is cfg["molecules"][0] else m["color"])
-
-    # spectrum
-    ax = fig.add_axes([0.1 / FIG_W, 0.5 / H, (FIG_W - 0.2) / FIG_W, spec_h / H])
-    lo, hi = min(cfg["xlim"]), max(cfg["xlim"])
-    m = (x > lo) & (x < hi)
-    yt = cfg["clip_at"] or y[m].max()
+    ax = fig.add_axes([0.1 / FIG_W, bottom / H, (FIG_W - 0.2) / FIG_W, spec_h / H])
+    m = (x > min(xlim)) & (x < max(xlim))
     ax.plot(x[m], np.minimum(y[m], yt), color="0.1", lw=0.6)
-    ax.set_xlim(*cfg["xlim"])
-    ax.set_ylim(-0.03 * yt, 1.12 * yt)
+    ax.set_xlim(*xlim)
+    ax.set_ylim(-0.03 * yt, 1.15 * yt)
     ax.set_yticks([])
     for s in ("left", "right", "top"):
         ax.spines[s].set_visible(False)
     ax.set_xlabel("Chemical shift (ppm)")
-    for ppm, text, style in cfg["peaks"]:
-        near = (x > ppm - 0.03) & (x < ppm + 0.03)
-        ytop = min(y[near].max(), yt)
-        ax.text(ppm, ytop + 0.02 * yt, text, ha="center", va="bottom", **STYLE[style])
-    if cfg.get("legend"):
-        ax.text(hi - 0.05, 1.10 * yt, cfg["legend"], ha="left", va="top", fontsize=7, color="0.45")
-
-    fig.savefig(cfg["out"], dpi=DPI, bbox_inches="tight")
+    from matplotlib.transforms import offset_copy
+    for p in peaks:
+        if not (min(xlim) < p["top"] < max(xlim)):
+            continue
+        ytop = min(p["height"], yt)
+        tr = ax.transData
+        if show_numbers:   # proposal: red peak number on the peak, label stacked above it
+            ax.text(p["top"], ytop + 0.02 * yt, f"#{p['n']}", color="#B03A2E", fontsize=7,
+                    ha="center", va="bottom")
+            tr = offset_copy(ax.transData, fig=fig, y=9, units="points")
+        if p["n"] in peak_text:
+            ax.text(p["top"], ytop + 0.02 * yt, ",".join(peak_text[p["n"]]), color=BLUE, fontsize=10,
+                    fontweight="bold", ha="center", va="bottom", transform=tr)
+        elif p["solvent"]:
+            ax.text(p["top"], ytop + 0.02 * yt, p["solvent"], color=GREY, fontsize=7, ha="center", va="bottom",
+                    transform=tr)
+        elif p["n"] in labels:
+            ax.text(p["top"], ytop + 0.02 * yt, labels[p["n"]], color=GREY, fontsize=9, ha="center", va="bottom",
+                    transform=tr)
+    if leg_lines:
+        fig.text(0.1 / FIG_W, 0.06 / H, "\n".join(leg_lines), ha="left", va="bottom", fontsize=7, color=GREY)
+    fig.savefig(out, dpi=DPI, bbox_inches="tight")
     plt.close(fig)
-    print("saved", Path(cfg["out"]).resolve())
+    return out
+
+
+# ----------------------------------------------------------------------------
+# interaction
+# ----------------------------------------------------------------------------
+def _in_notebook():
+    return "ipykernel" in sys.modules
+
+
+def _show(path, width=700):
     if _in_notebook():
         from IPython.display import Image as IPImage, display
-        display(IPImage(cfg["out"], width=700))
+        display(IPImage(path, width=width))
+
+
+def _can_ask():
+    return "--yes" not in sys.argv and (_in_notebook() or sys.stdin.isatty())
+
+
+def ask(prompt):
+    try:
+        return input(prompt).strip()
+    except EOFError:
+        return ""
+
+
+HELP = """
+Press Enter to accept and make the figure, or type one or more changes:
+   c=3       put letter c on peak #3            (c=3,4 if it spans two peaks; c=- to drop it)
+   5=*       label peak #5 with any text        (*, ◊, d′, ...)
+   5=-       leave peak #5 unlabelled
+   q         stop without making the figure"""
+
+
+def edit(cmd, assign, labels, envs, peaks):
+    letters = {e["letter"] for e in envs}
+    numbers = {p["n"] for p in peaks}
+    for tok in cmd.split():
+        if "=" not in tok:
+            print(f"  ? did not understand {tok!r}")
+            continue
+        left, right = tok.split("=", 1)
+        if left in letters:
+            if right == "-":
+                assign.pop(left, None)
+                continue
+            try:
+                ns = [int(v) for v in right.split(",")]
+            except ValueError:
+                print(f"  ? {tok!r}: after '{left}=' give peak numbers, e.g. {left}=3")
+                continue
+            bad = [n for n in ns if n not in numbers]
+            if bad:
+                print(f"  ? no peak #{bad[0]}")
+                continue
+            assign[left] = ns
+            for n in ns:
+                labels.pop(n, None)
+        elif left.isdigit() and int(left) in numbers:
+            n = int(left)
+            for L in list(assign):
+                assign[L] = [v for v in assign[L] if v != n]
+                if not assign[L]:
+                    assign.pop(L)
+            if right == "-":
+                labels.pop(n, None)
+            else:
+                labels[n] = right
+        else:
+            print(f"  ? {left!r} is neither a letter in the structure nor a peak number")
+
+
+def saved_path(cfg):
+    return Path(cfg["csv"]).with_suffix(".assignments.json")
+
+
+def load_saved(cfg, peaks, envs):
+    f = saved_path(cfg)
+    if not f.exists():
+        return None
+    d = json.loads(f.read_text(encoding="utf-8"))
+    near = lambda ppm: min(peaks, key=lambda p: abs(p["centre"] - ppm))
+    letters = {e["letter"] for e in envs}
+    assign = {L: [near(v)["n"] for v in ppms] for L, ppms in d.get("letters", {}).items() if L in letters}
+    labels = {near(float(k))["n"]: v for k, v in d.get("labels", {}).items()}
+    return assign, labels, d.get("legend", {})
+
+
+def save(cfg, peaks, assign, labels, legend):
+    by_n = {p["n"]: p for p in peaks}
+    d = dict(structure=cfg["structure"],
+             letters={L: [round(by_n[n]["centre"], 3) for n in ns] for L, ns in assign.items()},
+             labels={f"{by_n[n]['centre']:.3f}": t for n, t in labels.items()},
+             legend=legend)
+    saved_path(cfg).write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def run(cfg=None):
+    cfg = cfg or CONFIG
+    x, y = load_spectrum(cfg["csv"], cfg["solvent"])
+    mol = load_structure(cfg["structure"])
+    envs = environments(mol, cfg.get("label_exchangeable", False))
+    peaks = find_peaks(x, y, cfg["solvent"], cfg.get("min_peak", 0.02))
+    assign, scale = propose(envs, peaks)
+    labels, legend = {}, {}
+
+    saved = load_saved(cfg, peaks, envs)
+    if saved:
+        use = True
+        if _can_ask():
+            use = ask(f"\nFound saved answers in {saved_path(cfg).name}. Use them? [Y/n] ").lower() in ("", "y", "yes")
+        if use:
+            assign, labels, legend = saved
+            if not _can_ask():
+                print("Using saved answers.")
+
+    stem = Path(cfg["out"]).with_suffix("")
+    while True:
+        show_table(envs, peaks, assign, labels, scale)
+        prop = draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend,
+                           f"{stem}_proposal.png", show_numbers=True)
+        _show(prop)
+        if not _can_ask():
+            break
+        print(HELP)
+        cmd = ask("> ")
+        if cmd == "":
+            break
+        if cmd.lower() in ("q", "quit"):
+            print("Stopped; nothing saved.")
+            return
+        edit(cmd, assign, labels, envs, peaks)
+
+    if _can_ask():
+        for sym in sorted({t for t in labels.values()} - set(legend)):
+            meaning = ask(f"What does '{sym}' stand for, for the legend? (Enter to leave it out) ")
+            if meaning:
+                legend[sym] = meaning
+    save(cfg, peaks, assign, labels, legend)
+    out = draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend, cfg["out"])
+    print(f"\nSaved {Path(out).resolve()}")
+    print(f"Answers saved in {saved_path(cfg).name} (delete it to start over).")
+    _show(out)
 
 
 if __name__ == "__main__":
-    # python nmr_assigned_figure.py            guided run (check letters, then figure)
-    # python nmr_assigned_figure.py --atoms    numbered structures only
-    # python nmr_assigned_figure.py --yes      skip the confirmation question
-    # (in Jupyter:  %run nmr_assigned_figure.py   with the same options)
-    if "--atoms" in sys.argv:
-        number_atoms()
-    else:
-        run()
+    run()

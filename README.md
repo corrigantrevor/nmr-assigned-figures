@@ -1,228 +1,181 @@
-# Assigned ¹H NMR figures
+# nmr-assigned-figures
 
-A small Python script that turns a processed ¹H NMR spectrum exported from
-MestReNova into a publication-ready figure: the molecule drawn above the
-spectrum, with each proton environment lettered on the structure and the same
-letters on the matching peaks.
+Publication-ready ¹H NMR figures with lettered proton assignments, from
+MestReNova XY exports.
+
+You give the script the spectrum, the structure and the solvent. It works out
+the proton environments, picks and integrates the peaks, **proposes which letter
+goes on which peak**, shows you the proposal, and lets you accept it or fix it
+with a short command such as `c=4`. The figure is drawn with the structure on
+top (protons lettered) and the matching letters on the peaks.
 
 ![Example: GmMA in CD3OD](example_GmMA_1H_NMR.png)
-
-## Why
-
-MestReNova is the right tool for processing (phasing, baseline correction,
-referencing, integration), but drawing figures in it means setting fonts,
-labels and scaling by hand for every spectrum. This script does the drawing
-step from a short settings block, so a whole series of monomer spectra comes
-out at the same size, with the same fonts and label style, and can be rebuilt
-in seconds after reprocessing.
-
-## What it does
-
-1. Reads a two-column XY export (ppm, intensity).
-2. Sets the baseline to zero and re-references the spectrum to the solvent
-   residual peak you specify.
-3. Draws each structure from SMILES with RDKit at a fixed bond length, so atom
-   labels are ~7 pt at the final printed size.
-4. Places a letter next to each atom you list by number (the script shows you
-   the numbers), choosing the spot farthest from bonds and other atoms.
-5. Plots the spectrum (reversed ppm axis, no intensity axis), optionally
-   cutting off tall solvent peaks so small multiplets stay readable.
-6. Puts each peak label just above the tallest point within ±0.03 ppm of the
-   position you give.
-7. Saves a 7.2-inch-wide (full journal page), 400 dpi PNG.
 
 ## Requirements
 
 - Python 3.8 or later
-- numpy, pandas, matplotlib, Pillow, RDKit
+- numpy, pandas, SciPy (1.9 or later), matplotlib, Pillow, RDKit
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
+In Jupyter, run `%pip install numpy pandas scipy matplotlib pillow rdkit` in a
+cell and restart the kernel. On Anaconda, if pip fails for RDKit, use
+`%conda install -c conda-forge rdkit`.
+
 ## Quick start
 
-1. **Process in MestReNova.** Phase, baseline-correct and reference the
-   spectrum, and decide your assignments.
-2. **Export XY data.** Use *File ▸ Save As…* and choose the ASCII/text XY
-   format (the wording varies slightly between MestReNova versions). Export the
-   full spectral width with ppm as the x unit. The file should have two
-   columns: ppm and intensity.
-3. **Put your molecule's SMILES in the `CONFIG` block** at the top of
-   `nmr_assigned_figure.py`, with an empty `letters={}`.
-4. **Run the script.** Because the letters are empty, it draws each molecule
-   with every atom numbered, lists the atoms that carry hydrogens, and stops.
-5. **Fill in the letters and peak labels** in `CONFIG` (see
-   [Lettering the protons](#lettering-the-protons) below).
-6. **Run the script again.** It shows each structure with `number:letter` on
-   the atoms you lettered and asks:
+1. **Process in MestReNova**: phase, baseline-correct and reference the
+   spectrum.
+2. **Export the spectrum as XY text**: *File ▸ Save As…* and choose the
+   ASCII/text XY option (wording varies a little between versions). Export the
+   full spectral width with ppm as the x unit. You get two columns: ppm and
+   intensity.
+3. **Edit the four lines at the top of `nmr_assigned_figure.py`:**
 
-   ```text
-   Does each letter sit on the atom you meant? Make the figure? [Y/n]
+   ```python
+   CONFIG = dict(
+       csv="20240815_TC29_H_MeOD.1.fid.csv",           # your export
+       structure="C=C(C)C(=O)OCC(O)CO",                # SMILES, or a .mol file name
+       name="GmMA (2,3-dihydroxypropyl methacrylate)",  # caption under the structure
+       solvent="CD3OD",                                # CD3OD, DMSO, CDCl3 or D2O
+       ...
    ```
 
-   Press **Enter** to make the figure, or type **n** to stop and fix the
-   letters.
+4. **Run it:**
 
-```bash
-python nmr_assigned_figure.py            # guided run (steps 4 and 6)
-python nmr_assigned_figure.py --atoms    # numbered structures only
-python nmr_assigned_figure.py --yes      # skip the question (e.g. re-running a finished figure)
-```
+   ```bash
+   python nmr_assigned_figure.py
+   ```
 
-### Running it in JupyterLab
+   or, in a Jupyter notebook in the same folder:
 
-JupyterLab opens a `.py` file in a text editor with no kernel, so **Run** is
-greyed out there. Open a notebook in the same folder instead and run:
+   ```python
+   %run nmr_assigned_figure.py
+   ```
 
-```python
-%run nmr_assigned_figure.py
-```
+   (JupyterLab opens `.py` files in a text editor where **Run** is greyed out;
+   run them from a notebook cell as above.)
 
-The numbered structures, the letter check and the finished figure all appear
-under the cell, and the yes/no question appears as an input box. The same
-`--atoms` and `--yes` options work, e.g. `%run nmr_assigned_figure.py --yes`.
+5. **Check the proposal and press Enter**, or type corrections (next section).
 
-If you see `No module named 'rdkit'`, run `%pip install rdkit` in a cell and
-restart the kernel (**Kernel ▸ Restart Kernel**). On Anaconda, use
-`%conda install -c conda-forge rdkit` if pip fails.
+## What happens when you run it
 
-## Settings (`CONFIG`)
+### 1. The proposal
 
-| Key | Meaning | Example |
-|---|---|---|
-| `csv` | MestReNova XY export | `"20240815_TC29_H_MeOD.1.fid.csv"` |
-| `out` | Output file name (`.png`, `.pdf` or `.svg`) | `"GmMA_1H_NMR_assigned.png"` |
-| `solvent_window` | ppm window to search for the solvent residual peak | `(3.30, 3.34)` |
-| `solvent_true_ppm` | Where that residual should sit | `3.31` |
-| `xlim` | Plotted range, high ppm first | `(6.5, 1.0)` |
-| `clip_at` | Intensity at which tall peaks are cut off (`None` = no cut) | `150` |
-| `molecules` | One entry per structure drawn above the spectrum (see [Lettering the protons](#lettering-the-protons)) | |
-| `peaks` | `(ppm, text, style)` for each label on the spectrum | `(3.874, "d", "main")` |
-| `legend` | Text block for impurity and solvent symbols | `"* ethyl acetate"` |
-
-Common solvent residuals:
-
-| Solvent | `solvent_window` | `solvent_true_ppm` |
-|---|---|---|
-| CD₃OD (CHD₂OD) | `(3.30, 3.34)` | `3.31` |
-| DMSO-d₆ | `(2.48, 2.53)` | `2.50` |
-| CDCl₃ | `(7.24, 7.29)` | `7.26` |
-| D₂O (HDO) | `(4.70, 4.85)` | `4.79` |
-
-The HDO position moves with temperature and with what is dissolved, so for
-D₂O an internal standard is the safer reference.
-
-## Lettering the protons
-
-Each molecule needs two things: its **SMILES** and a **`letters`** list that
-says which atom gets which letter.
-
-### Step 1: get the SMILES
-
-The SMILES is a one-line text version of the structure. Easy ways to get it:
-
-- **ChemDraw:** select the structure, then *Edit ▸ Copy As ▸ SMILES*.
-- **MestReNova:** select the drawn structure, then *Copy Special ▸ SMILES*
-  (wording varies by version).
-- **PubChem:** search the compound; the SMILES is under *Names and Identifiers*.
-
-Paste it into `smiles=` for that molecule. For example, GmMA is
-`C=C(C)C(=O)OCC(O)CO`.
-
-### Step 2: see the atom numbers
-
-Leave `letters={}` empty and run the script (`%run nmr_assigned_figure.py` in
-Jupyter). For each molecule it shows and saves `atom_numbers_1.png`,
-`atom_numbers_2.png`, … with every atom numbered, and prints which atoms carry
-hydrogens:
-
-![Atom numbers for GmMA](example_atom_numbers.png)
+The script prints two tables and shows a proposal figure, with every peak
+numbered in red underneath:
 
 ```text
-atom_numbers_1.png: GmMA (2,3-dihydroxypropyl methacrylate)
-   atom  0  CH2
-   atom  2  CH3
-   atom  6  CH2
-   atom  7  CH
-   atom  8  OH
-   atom  9  CH2
-   atom 10  OH
+Proton environments
+  letter  protons                 nH   est. ppm  ->  peak
+  a       CH2 (one of =CH2)        1     6.10   ->  #1
+  b       CH2 (one of =CH2)        1     5.60   ->  #2
+  c       CH2                      2     4.20   ->  #4
+  d       CH                       1     4.05   ->  #5
+  e       CH2                      2     3.60   ->  #7
+  f       CH3                      3     1.80   ->  #9
+
+Peaks
+  peak   ppm    range          H (from integral)   label
+  #1     6.14    6.24-6.07          1.03          a
+  #2     5.63    5.73-5.52          1.08          b
+  #3     4.83    5.00-4.71                        HDO (solvent)
+  #4     4.18    4.33-4.03          1.94          c
+  #5     3.88    4.03-3.79          0.90          d
+  #6     3.72    3.79-3.67          0.50
+  #7     3.59    3.67-3.45          1.86          e
+  #8     3.31    3.38-3.22                        CD3OD (solvent)
+  #9     1.95    2.09-1.81          3.16          f
+  #10    1.24    1.28-1.19          0.11
 ```
 
-Hydrogens aren't drawn, so **you letter the carbon (or O, N) that carries
-them.** The printed list shows which atoms have hydrogens, so you only need to
-think about those.
+- **Letters** go a, b, c … from high to low estimated shift. Protons that are
+  equivalent by symmetry share a letter. The two protons of a terminal `=CH₂`
+  get a letter each.
+- **"H (from integral)"** is each peak's integral in protons. Compare it with
+  `nH` to check an assignment at a glance.
+- **Solvent and water peaks** are found and labelled in grey automatically.
 
-### Step 3: write the letters
+### 2. Accept or correct
 
-In that molecule's entry, list `atom number: "letter"`:
-
-```python
-dict(
-    smiles="C=C(C)C(=O)OCC(O)CO",
-    letters={0: "a,b",   # vinyl =CH2: two different protons, so two letters
-             2: "f",     # CH3
-             6: "c",     # ester OCH2
-             7: "d",     # CH
-             9: "e"},    # CH2OH
-    caption="GmMA (2,3-dihydroxypropyl methacrylate)",
-    color="#1F4E9C",
-    x_in=2.7,            # horizontal centre of the structure, inches from the left
-)
+```text
+Press Enter to accept and make the figure, or type one or more changes:
+   c=3       put letter c on peak #3            (c=3,4 if it spans two peaks; c=- to drop it)
+   5=*       label peak #5 with any text        (*, ◊, d′, ...)
+   5=-       leave peak #5 unlabelled
+   q         stop without making the figure
 ```
 
-Rules of thumb:
+You can type several changes on one line, e.g. `6=e′ 10=*`. The tables and the
+proposal figure update after each change; press Enter when it's right.
 
-- **One letter per proton environment.** Protons that give the same peak share
-  a letter. If a carbon's protons are different from each other (a vinyl
-  `=CH2`, or diastereotopic CH₂ protons that give two peaks), write both
-  letters, e.g. `"a,b"`.
-- **Equivalent groups need only one letter.** In a symmetric molecule, letter
-  one of them.
-- **Leave out atoms you don't want lettered**, such as OH protons that exchange
-  with the solvent.
-- **Use the same letters in `peaks`.** Each letter on the structure should
-  appear on its peak, e.g. `(3.874, "d", "main")`.
-- **The numbers depend on the SMILES.** If you change the SMILES, run `--atoms`
-  again, because the numbering may change.
+### 3. Legend
 
-### Step 4: check, then make the figure
+For each extra label you used (e.g. `*`), it asks what it stands for, e.g.
+*ethyl acetate*. Press Enter to leave it out of the legend.
 
-Run the script again. Before drawing the figure it shows each structure with
-`number:letter` on the lettered atoms (saved as `letter_check_1.png`, …) and
-prints the same list, for example `atom  7  CH  ->  d`. If every letter is on
-the atom you meant, press **Enter**; otherwise type **n**, fix `letters`, and
-run again.
+### 4. The figure, and your answers saved
 
-The script also warns you if you letter an atom that has no hydrogens, and
-stops with a message if you give a number that doesn't exist.
+The figure is saved under the `out` name, and your answers are saved next to
+the CSV as `<csv name>.assignments.json`. Next time you run the same spectrum,
+the script offers to reuse them, so a re-run after reprocessing is just
+**Enter, Enter**. Delete that file to start over.
 
-### Peak label styles
+Add `--yes` to skip all questions and accept the proposal (or the saved
+answers): `python nmr_assigned_figure.py --yes`.
 
-| Style | Use | Look |
+## Settings
+
+| Key | Meaning | Default / example |
 |---|---|---|
-| `"main"` | Protons of the main compound | bold, blue |
-| `"minor"` | A second species shown with its own structure (e.g. a regioisomer) | bold, purple |
-| `"other"` | Solvents and impurities (`*`, `◊`, `HDO`, `MeOD`) | small, grey |
+| `csv` | MestReNova XY export | `"20240815_TC29_H_MeOD.1.fid.csv"` |
+| `structure` | SMILES, or a `.mol` file saved from MestReNova or ChemDraw | `"C=C(C)C(=O)OCC(O)CO"` |
+| `name` | Caption under the structure | `"GmMA (...)"` |
+| `solvent` | `CD3OD`, `DMSO`, `CDCl3` or `D2O` (sets the referencing and the grey solvent labels) | `"CD3OD"` |
+| `out` | Output file (`.png`, `.pdf` or `.svg`) | `"GmMA_1H_NMR_assigned.png"` |
+| `xlim` | Plotted ppm range, high first; `None` = fitted to the labelled peaks | `None` or `(6.5, 1.0)` |
+| `min_peak` | Ignore peaks smaller than this fraction of the largest | `0.02` |
+| `label_exchangeable` | Also letter OH / NH protons | `False` |
+
+### Getting the SMILES or MOL file
+
+- **PubChem**: search the compound; the SMILES is under *Names and
+  Identifiers*.
+- **ChemDraw**: select the structure, then *Edit ▸ Copy As ▸ SMILES*.
+- **MestReNova**: select the structure and save it as an MDL Molfile (`.mol`),
+  then set `structure="GmMA.mol"`. If your version offers *Copy Special ▸
+  SMILES*, that works too.
+
+## How the proposal is made (and its limits)
+
+- **Shift estimates** come from simple additivity rules (base values for CH₃,
+  CH₂ and CH plus increments for neighbouring O, N, S, halogens, C=O, C=C, CN
+  and aromatic rings). They are rough, typically within a few tenths of a ppm,
+  which is enough to put the environments in the right order for most small
+  molecules. They are not a substitute for an NMR predictor.
+- **Peaks** are found as stretches of signal above the baseline, split at deep
+  valleys, so separate multiplets stay separate and the lines of one multiplet
+  stay together.
+- **Matching** chooses, for each letter, the peak (or two neighbouring peaks,
+  for a CH₂ whose two protons are split apart) that best fits both the
+  estimated shift and the proton count, with no peak used twice.
+
+Always check the proposal. It works best for small, clean monomers. It will need
+correcting for overlapping multiplets, strongly shifted protons that the simple
+rules don't cover, and samples that aren't what the structure says. That's why
+it stops to ask.
 
 ## Figure size and format
 
-- The figure is built at its final printed width (`FIG_W = 7.2` in for a full
-  page; set `3.5` for one journal column), and the structure is placed at 1:1
-  scale. Don't resize the image afterwards: that is what keeps every label the
-  same legible size.
-- PNG at 400 dpi is the default. For vector art, give `out` a `.pdf` or `.svg`
-  name. The spectrum and text are then vector; the structure stays a 400 dpi
-  image.
-
-## Tips
-
-- If two letters collide, nudge a label's ppm value slightly, or change a
-  structure's `x_in`.
-- Keep the same colours and letter scheme across a series of figures that will
-  sit side by side.
-- Always look at the saved figure before using it.
+- Built at a full journal page width (7.2 in) at 400 dpi. For one column, set
+  `FIG_W = 3.5` near the top of the script.
+- The structure is placed at 1:1 scale, so don't resize the image afterwards;
+  that keeps every label the same legible size.
+- If one peak (often a CH₃) towers over the rest, it's cut off so the smaller
+  multiplets stay readable. Solvent peaks are cut off the same way.
+- For vector output, give `out` a `.pdf` or `.svg` name.
 
 ## Files
 
@@ -230,8 +183,9 @@ stops with a message if you give a number that doesn't exist.
 |---|---|
 | `nmr_assigned_figure.py` | The script |
 | `requirements.txt` | Python packages |
-| `example_GmMA_1H_NMR.png` | Example output (glycerol monomethacrylate in CD₃OD) |
-| `example_atom_numbers.png` | Example of the `--atoms` picture used to choose letters |
+| `example_GmMA_1H_NMR.png` | Example figure (glycerol monomethacrylate in CD₃OD) |
+| `example_proposal.png` | Example proposal figure, with peak numbers |
+| `CITATION.cff` | How to cite this software |
 | `LICENSE` | CC0 1.0 Universal public domain dedication |
 
 ## License
