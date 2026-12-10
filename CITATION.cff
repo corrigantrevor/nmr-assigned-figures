@@ -6,18 +6,19 @@ authors:
   - family-names: Corrigan
     given-names: Trevor J.
     affiliation: "Department of Bioengineering, University of Washington"
-    # orcid: "https://orcid.org/0000-0000-0000-0000"   # remove the leading # and add your ORCID iD
+    orcid: "https://orcid.org/0000-0002-1844-0376"
 version: 1.1.0
 date-released: 2026-12-10
 license: CC0-1.0
-repository-code: "https://github.com/YOUR-USERNAME/nmr-assigned-figures"
+repository-code: "https://github.com/corrigantrevor/nmr-assigned-figures"
 abstract: >-
   A Python script that turns a processed 1H NMR spectrum exported from
   MestReNova (two-column XY text) into a publication-ready figure: the
   molecule drawn with RDKit, each proton environment lettered on the
   structure, and matching letters on the peaks of the re-referenced spectrum.
-  Shift estimates for the proposed assignment come from built-in additivity
-  rules, the nmrdb.org predictor, or user-supplied predicted shifts.
+  Shift estimates for the proposed assignment come from the nmrdb.org
+  predictor by default, or from built-in additivity rules or user-supplied
+  predicted shifts.
 keywords:
   - NMR
   - 1H NMR
