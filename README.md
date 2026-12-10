@@ -4,9 +4,12 @@ Publication-ready ¹H NMR figures with lettered proton assignments, from
 MestReNova XY exports.
 
 You give the script the spectrum, the structure and the solvent. It works out
-the proton environments, picks and integrates the peaks, **proposes which letter
-goes on which peak**, shows you the proposal, and lets you accept it or fix it
-with a short command such as `c=4`. The figure is drawn with the structure on
+the proton environments, estimates their shifts, picks and integrates the peaks,
+**proposes which letter goes on which peak**, shows you the proposal, and lets
+you accept it or fix it with a short command such as `c=4`. Shift estimates come
+from the free [nmrdb.org](https://www.nmrdb.org) 1H predictor by default; you
+can instead use simple built-in rules (fully offline) or predicted shifts you
+supply (e.g. from MestReNova). The figure is drawn with the structure on
 top (protons lettered) and the matching letters on the peaks.
 
 ![Example: GmMA in CD3OD](example_GmMA_1H_NMR.png)
@@ -15,6 +18,9 @@ top (protons lettered) and the matching letters on the peaks.
 
 - Python 3.8 or later
 - numpy, pandas, SciPy (1.9 or later), matplotlib, Pillow, RDKit
+- Internet access the first time you run a structure, for the default nmrdb.org
+  shift prediction (the answer is saved, and without internet the script falls
+  back to its built-in rules; see [Shift estimates](#shift-estimates))
 
 ```bash
 python -m pip install -r requirements.txt
@@ -75,6 +81,8 @@ numbered in red (#1, #2, …) and the proposed letter above it:
 ![Proposal figure](example_proposal.png)
 
 ```text
+Shift estimates from: built-in rules.
+
 Proton environments
   letter  protons                 nH   est. ppm  ->  peak
   a       CH2 (one of =CH2)        1     6.10   ->  #1
@@ -97,6 +105,10 @@ Peaks
   #9     1.95    2.09-1.81          3.16          f
   #10    1.24    1.28-1.19          0.11
 ```
+
+(This example was run with `shifts="rules"`. With the default nmrdb.org
+prediction the first line reads `Shift estimates from: nmrdb.org prediction.`
+and the `est. ppm` values differ a little; the assignment is the same.)
 
 - **Letters** go a, b, c … from high to low estimated shift. Protons that are
   equivalent by symmetry share a letter. The two protons of a terminal `=CH₂`
@@ -145,6 +157,80 @@ answers): `python nmr_assigned_figure.py --yes`.
 | `xlim` | Plotted ppm range, high first; `None` = fitted to the labelled peaks | `None` or `(6.5, 1.0)` |
 | `min_peak` | Ignore peaks smaller than this fraction of the largest | `0.02` |
 | `label_exchangeable` | Also letter OH / NH protons | `False` |
+| `shifts` | Where the shift estimates come from: `"nmrdb"`, `"rules"`, or a CSV file of your own predicted shifts (next section) | `"nmrdb"` |
+
+## Shift estimates
+
+The letters are ordered, and first matched to peaks, by **estimated** shifts.
+Three sources are available through one setting; everything else works the same.
+
+| `shifts=` | Source | Needs | Typical use |
+|---|---|---|---|
+| `"nmrdb"` (**default**) | Free nmrdb.org 1H predictor (cheminfo / Zakodium) | Internet the first time per structure | Standard choice |
+| `"rules"` | Additivity rules in this script | Nothing | Fully offline, or confidential structures |
+| `"my_shifts.csv"` | Shifts you predicted elsewhere (MestReNova, ChemDraw, PROSPRE, ...) | A CSV you fill in | Your preferred predictor |
+
+The printout always says which source was actually used,
+e.g. `Shift estimates from: nmrdb.org prediction.` If it says `built-in rules`
+although you asked for `nmrdb`, the line above it explains why.
+
+Whatever the source, **check the proposal**: predictors are trained on small
+molecules in typical solvents, and a sample can contain things the structure
+doesn't (solvents, side products).
+
+### `shifts="nmrdb"` (default)
+
+The script sends the structure (only the structure, as a SMILES; never your
+spectrum) to the nmrdb.org prediction service
+(`https://nmr-prediction.service.zakodium.com/v1/predict/proton`, the JSON
+version of the predictor that [app.nmrium.com/predict](https://app.nmrium.com/predict)
+shows in the browser), reads back a predicted shift for
+each proton and matches each predicted proton to the same atom in your
+structure. The answer is saved next to the CSV as `<csv name>.nmrdb.json` and
+reused on later runs of the same structure, so it works offline after the first
+run. Delete that file to ask again.
+
+If the service can't be reached (no internet, a firewall or proxy), or its
+answer can't be used, the script says why and **falls back to the built-in
+rules**, so you still get a proposal. An answer that couldn't be used is kept as
+`<csv name>.nmrdb.failed.json` for troubleshooting.
+
+Don't use this option for structures you must keep confidential: set
+`shifts="rules"`, or use a CSV from software that runs on your own computer.
+
+If you use nmrdb.org predictions in published work, please cite the service:
+D. Banfi, L. Patiny, *Chimia* **2008**, 62, 280–281, and the 1H prediction
+method behind it: Y. Binev, M. M. Marques, J. Aires-de-Sousa, *J. Chem. Inf.
+Model.* **2007**, 47, 2089–2097.
+
+### `shifts="my_shifts.csv"`
+
+1. Set `shifts="my_shifts.csv"` (any name) and run the script once. If the file
+   doesn't exist yet, the script writes it for you, with one row per
+   proton-bearing atom, plus `my_shifts.png`, a drawing of the structure with
+   every atom numbered:
+
+   ```text
+   atom,element,H,ppm,note
+   1,C,3,2.1,
+   3,C,2,4.94,
+   7,C,2,2.4,
+   ...
+   ```
+
+   The `ppm` column starts out filled with the built-in estimates.
+2. Replace the `ppm` values with your predicted shifts. Use the atom numbers in
+   the picture (atom 1 is the first atom of your SMILES or `.mol` file). A
+   terminal `=CH2` has two rows, one per proton. Rows you leave alone, or blank,
+   fall back to the built-in rules.
+3. Run again. The table shows `Shift estimates from: my_shifts.csv`.
+
+**From MestReNova:** load the structure from the same `.mol` file you give the
+script, run the 1H prediction, and copy the predicted shift of each atom into
+the CSV. MestReNova normally numbers atoms in the order of the `.mol` file, but
+compare its numbering with the numbered picture before copying. A minimal file
+with just two columns, `atom,ppm`, also works; several rows for one atom are
+read as its separate protons.
 
 ### Getting the SMILES or MOL file
 
@@ -157,17 +243,26 @@ answers): `python nmr_assigned_figure.py --yes`.
 
 ## How the proposal is made (and its limits)
 
-- **Shift estimates** come from simple additivity rules (base values for CH₃,
+- **What RDKit does**: reads the structure, finds symmetry-equivalent atoms
+  (so equivalent protons share a letter) and draws the molecule. RDKit does
+  not predict shifts or assign peaks.
+- **Shift estimates** come from the source set by `shifts`: by default the
+  nmrdb.org predictor. Its predictions can still be off by a few tenths of a
+  ppm (for ECT in DMSO, both CH₃ groups came out 0.2–0.35 ppm low), so the
+  matching also uses peak order and integrals. The fallback, `"rules"`, is a
+  set of simple additivity rules written for this script (base values for CH₃,
   CH₂ and CH plus increments for neighbouring O, N, S, halogens, C=O, C=C, CN
-  and aromatic rings). They are rough, typically within a few tenths of a ppm,
-  which is enough to put the environments in the right order for most small
-  molecules. They are not a substitute for an NMR predictor.
+  and aromatic rings); it is rougher, but enough to put the environments in the
+  right order for most small molecules.
 - **Peaks** are found as stretches of signal above the baseline, split at deep
   valleys, so separate multiplets stay separate and the lines of one multiplet
-  stay together.
+  stay together. A multiplet that runs into the solvent residual or the water
+  peak is split off from it.
 - **Matching** chooses, for each letter, the peak (or two neighbouring peaks,
   for a CH₂ whose two protons are split apart) that best fits both the
-  estimated shift and the proton count, with no peak used twice.
+  estimated shift and the proton count, with no peak used twice. It is solved
+  as one optimisation over all letters (SciPy `milp`), so the letters are
+  placed together rather than one at a time.
 
 Always check the proposal. It works best for small, clean monomers. It will need
 correcting for overlapping multiplets, strongly shifted protons that the simple
@@ -195,6 +290,20 @@ it stops to ask.
 | `CITATION.cff` | How to cite this software |
 | `LICENSE` | CC0 1.0 Universal public domain dedication |
 
+Files the script writes next to your spectrum (not part of the repository):
+
+| File | What it is |
+|---|---|
+| `<csv name>.assignments.json` | Your accepted assignments, offered again on the next run |
+| `<csv name>.nmrdb.json` | Saved nmrdb.org prediction (with `shifts="nmrdb"`) |
+| `<csv name>.nmrdb.failed.json` | An nmrdb.org answer that couldn't be used, for troubleshooting |
+| `my_shifts.csv`, `my_shifts.png` | Shift template and numbered structure (with `shifts="my_shifts.csv"`) |
+| `<out>_proposal.png` | The proposal figure with red peak numbers |
+
+Saved assignments remember which `shifts` source they were made with, because
+the letters follow the shift estimates. If you change `shifts`, the old
+answers aren't offered; delete the `.assignments.json` file to start over.
+
 ## License
 
 [![CC0](https://licensebuttons.net/p/zero/1.0/88x31.png)](https://creativecommons.org/publicdomain/zero/1.0/)
@@ -208,4 +317,6 @@ without asking permission; a citation is appreciated but not required.
 ## Acknowledgements
 
 The lettering scheme for glycerol monomethacrylate follows Ratcliffe, Ryan &
-Armes, *Macromolecules* **2013**, 46, 769–777.
+Armes, *Macromolecules* **2013**, 46, 769–777. Structures are handled and drawn
+with [RDKit](https://www.rdkit.org). The optional online predictions come from
+[nmrdb.org](https://www.nmrdb.org) (cheminfo / Zakodium).

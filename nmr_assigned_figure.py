@@ -7,7 +7,10 @@ NMR solvent. It then
 
   1. re-references the spectrum to the solvent residual,
   2. finds the proton environments in the structure (symmetry-equivalent
-     protons share a letter) and letters them a, b, c ... from high to low ppm,
+     protons share a letter), estimates their shifts (by default with the free
+     nmrdb.org predictor; or built-in rules offline, or shifts you supply in a
+     CSV) and letters them
+     a, b, c ... from high to low ppm,
   3. picks and integrates the peaks,
   4. proposes which letter belongs on which peak (by estimated shift and by
      number of protons), shows the proposal, and asks you to accept or correct it,
@@ -22,7 +25,6 @@ Requires: python -m pip install numpy pandas scipy matplotlib pillow rdkit
 """
 import io
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -55,6 +57,12 @@ CONFIG = dict(
     xlim=None,                                      # e.g. (6.5, 1.0); None = automatic
     min_peak=0.02,                                  # ignore peaks smaller than this fraction of the largest
     label_exchangeable=False,                       # True to letter OH / NH protons too
+    shifts="nmrdb",                                 # where the shift estimates come from:
+                                                    #   "nmrdb"  free nmrdb.org predictor (default; needs
+                                                    #            internet the first time, then saved)
+                                                    #   "rules"  built-in rules (fully offline)
+                                                    #   "my_shifts.csv"  your own predicted shifts
+                                                    #   (e.g. from MestReNova); see the README
 )
 
 SOLVENTS = {   # residual used for referencing (search window, and the narrow width of the residual
@@ -91,7 +99,7 @@ def load_spectrum(path, solvent):
         x = x - shift
         print(f"Re-referenced to {s['ref']} ppm ({solvent}) by {-shift:+.3f} ppm.")
     else:
-        print(f"Solvent residual not found in the exported range; spectrum left as exported.")
+        print("Solvent residual not found in the exported range; spectrum left as exported.")
     return x, y
 
 
@@ -141,8 +149,19 @@ def find_peaks(x, y, solvent, min_peak):
     """Group the spectrum into multiplets and integrate each one."""
     s = SOLVENTS[solvent]
     solv = {s["label"]: (s["ref"] - s["core"], s["ref"] + s["core"]), **s["others"]}
-    # a sample multiplet that runs into the solvent residual (e.g. a CH2 at 2.47 in DMSO) is
-    # split off from it: the residual keeps only its own narrow width around the reference
+    # a sample multiplet that runs into a solvent peak (e.g. a CH2 at 2.47 next to DMSO, or a
+    # quartet at 3.39 next to water) is split off from it: the solvent keeps only its own window
+    sm = gaussian_filter1d(y, 0.002 / abs(np.median(np.diff(x))))
+
+    def has_top(lo, hi):     # a real peak top inside (lo, hi), not just the solvent's shoulder
+        m = (x > lo) & (x < hi)
+        if m.sum() < 3:
+            return False
+        xs, ys = x[m], sm[m]
+        k = int(np.argmax(ys))
+        return 0 < k < len(ys) - 1 and min(xs[k] - lo, hi - xs[k]) > 0.003
+
+    # the residual (always present): keep only its narrow core
     c0, c1 = s["ref"] - s["core"], s["ref"] + s["core"]
     segs = []
     for lo, hi in _segments(x, y):
@@ -154,6 +173,27 @@ def find_peaks(x, y, solvent, min_peak):
                 segs.append((c1, hi))
         else:
             segs.append((lo, hi))
+    # water / HDO: split only a stretch whose highest point is the water peak, and keep a side piece
+    # separate only if it holds a peak of its own (not just the water's shoulder)
+    for c0, c1 in s["others"].values():
+        out = []
+        for lo, hi in segs:
+            m = (x >= lo) & (x <= hi)
+            top = x[m][np.argmax(sm[m])] if m.any() else None
+            if not (lo < c0 < hi or lo < c1 < hi) or top is None or not c0 <= top <= c1:
+                out.append((lo, hi))
+                continue
+            mid_lo, mid_hi = max(lo, c0), min(hi, c1)
+            if c0 - lo > 0.02 and has_top(lo, c0):
+                out.append((lo, c0))
+            else:
+                mid_lo = lo
+            if hi - c1 > 0.02 and has_top(c1, hi):
+                out.append((c1, hi))
+            else:
+                mid_hi = hi
+            out.append((mid_lo, mid_hi))
+        segs = sorted(out)
     peaks = []
     for lo, hi in segs:
         m = (x >= lo) & (x <= hi)
@@ -275,7 +315,19 @@ def estimate_shifts(a):
     return [round(est, 2)]
 
 
-def environments(mol, label_exchangeable):
+def _atom_estimates(a, predicted):
+    """Shift estimate(s) for the protons on atom a: predicted values where there
+    are some, otherwise the built-in rules. A terminal =CH2 keeps two values."""
+    rules = estimate_shifts(a)
+    v = sorted((predicted or {}).get(a.GetIdx(), []), reverse=True)
+    if not v:
+        return rules
+    if len(rules) == 2:
+        return [v[0], v[-1]]
+    return [float(np.mean(v))]
+
+
+def environments(mol, label_exchangeable, predicted=None):
     """One entry per distinct proton environment, lettered a, b, c ... by estimated shift."""
     ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False))
     groups = {}
@@ -283,12 +335,16 @@ def environments(mol, label_exchangeable):
         nH = a.GetTotalNumHs()
         if not nH or (a.GetSymbol() in ("O", "N", "S") and not label_exchangeable):
             continue
-        ests = estimate_shifts(a)
+        ests = _atom_estimates(a, predicted)
         for k, est in enumerate(ests):
             key = (ranks[a.GetIdx()], k)
-            g = groups.setdefault(key, dict(atoms=[], nH=0, est=est, sub=k, nsub=len(ests)))
+            g = groups.setdefault(key, dict(atoms=[], nH=0, vals=[], sub=k, nsub=len(ests),
+                                           ch2=(a.GetSymbol() == "C" and nH == 2 and len(ests) == 1)))
             g["atoms"].append(a.GetIdx())
             g["nH"] += nH // len(ests)
+            g["vals"].append(est)
+    for g in groups.values():
+        g["est"] = round(float(np.mean(g.pop("vals"))), 2)
     envs = sorted(groups.values(), key=lambda g: -g["est"])
     for k, e in enumerate(envs):
         e["letter"] = chr(ord("a") + k)
@@ -300,10 +356,250 @@ def environments(mol, label_exchangeable):
 
 
 # ----------------------------------------------------------------------------
+# better shift estimates: the nmrdb.org predictor, or your own CSV
+# ----------------------------------------------------------------------------
+NMRDB_URL = "https://nmr-prediction.service.zakodium.com/v1/predict/proton"
+
+
+def _walk(obj, depth=0, key=None):
+    """Yield (depth, key, value) for every value nested in a JSON answer."""
+    yield depth, key, obj
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _walk(v, depth + 1, k)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _walk(v, depth + 1, key)
+
+
+def _find_signals(resp):
+    """The list of predicted signals: dicts that carry a numeric 'delta'.
+    Prefer a list called 'signals' nearest the top, so that signals repeated
+    inside 'ranges' are not counted twice."""
+    found = []
+    for depth, key, v in _walk(resp):
+        if isinstance(v, list) and v and all(isinstance(s, dict) and
+                                             isinstance(s.get("delta"), (int, float)) for s in v):
+            found.append((key != "signals", depth, -len(v), v))
+    return sorted(found, key=lambda t: t[:3])[0][3] if found else []
+
+
+def _find_molfile(resp):
+    for _, key, v in sorted(_walk(resp), key=lambda t: (t[1] != "molfile", t[0])):
+        if isinstance(v, str) and ("V2000" in v or "V3000" in v):
+            return v
+    return None
+
+
+def _signal_atoms(s):
+    for k in ("atoms", "atomIDs", "atomIds", "atomsIDs", "assignment", "assignments"):
+        v = s.get(k)
+        if isinstance(v, list) and v and all(isinstance(i, int) for i in v):
+            return v
+    return []
+
+
+def _map_prediction(resp, mol, molH):
+    """Turn a predictor's answer into {atom index in mol: [shift of each proton]}.
+
+    The answer numbers its atoms in its own molfile (with hydrogens). Each
+    numbered hydrogen is traced to the carbon (or O, N) it sits on, and that
+    atom is matched to the same atom in your structure by substructure search,
+    so a different atom order in the answer does not matter."""
+    signals = _find_signals(resp)
+    if not signals:
+        raise ValueError("the answer holds no list of signals with a 'delta' (chemical shift)")
+    ref, to_mine = None, None
+    text = _find_molfile(resp)
+    if text:
+        ref = Chem.MolFromMolBlock(text, removeHs=False)
+        if ref is not None:
+            match = ref.GetSubstructMatch(mol)
+            to_mine = {r: i for i, r in enumerate(match)} if match else None
+    if to_mine is None:          # no usable molfile: assume the numbering of the molfile we sent
+        ref, to_mine = molH, {i: i for i in range(mol.GetNumAtoms())}
+    n = ref.GetNumAtoms()
+    ids = [i for s in signals for i in _signal_atoms(s)]
+    if not ids:
+        raise ValueError("the signals carry no atom numbers")
+
+    ranks = list(Chem.CanonicalRankAtoms(ref, breakTies=False))
+
+    def carrier(i):             # the atom a listed proton sits on (or the listed atom itself)
+        at = ref.GetAtomWithIdx(i)
+        if at.GetAtomicNum() == 1:
+            nbs = list(at.GetNeighbors())
+            return nbs[0] if nbs else None
+        return at
+
+    def score(base):            # does 0- or 1-based numbering make sense of the answer?
+        fit, same = 0, 0
+        for s in signals:
+            cs = [carrier(i - base) for i in _signal_atoms(s) if 0 <= i - base < n]
+            cs = [c for c in cs if c is not None and c.GetTotalNumHs(includeNeighbors=True) > 0]
+            fit += len(cs) / max(len(_signal_atoms(s)), 1)
+            same += bool(cs) and len({ranks[c.GetIdx()] for c in cs}) == 1
+        return (fit + same) / len(signals)
+    if min(ids) == 0:
+        base = 0
+    elif max(ids) >= n:
+        base = 1
+    else:
+        base = 0 if score(0) >= score(1) else 1
+    per = {}
+    for s in signals:
+        for i in _signal_atoms(s):
+            i -= base
+            if not 0 <= i < n:
+                continue
+            at = ref.GetAtomWithIdx(i)
+            if at.GetAtomicNum() == 1:
+                heavy = [nb.GetIdx() for nb in at.GetNeighbors()]
+                if not heavy:
+                    continue
+                at = ref.GetAtomWithIdx(heavy[0])
+            mine = to_mine.get(at.GetIdx())
+            if mine is not None:
+                per.setdefault(mine, []).append(float(s["delta"]))
+    if not per:
+        raise ValueError("none of the predicted signals could be traced to an atom of your structure")
+    return per
+
+
+def nmrdb_shifts(mol, cfg):
+    """Predicted shifts from the free nmrdb.org service (cheminfo / Zakodium).
+    The answer is saved next to the CSV and reused while the structure is the same."""
+    cache = Path(cfg["csv"]).with_suffix(".nmrdb.json")
+    key = Chem.MolToSmiles(mol)
+    molH = Chem.AddHs(mol, addCoords=True)
+    resp = None
+    if cache.exists():
+        try:
+            d = json.loads(cache.read_text(encoding="utf-8"))
+            if d.get("smiles") == key:
+                resp = d["response"]
+                print(f"Using the saved nmrdb.org prediction in {cache.name}.")
+        except (ValueError, KeyError):
+            pass
+    if resp is None:
+        import urllib.error, urllib.parse, urllib.request
+        print("Asking nmrdb.org for a 1H prediction (sends only the structure, as SMILES) ...")
+        hdr = {"Accept": "application/json"}
+        try:      # the documented GET form: ...?smiles=<SMILES>
+            req = urllib.request.Request(f"{NMRDB_URL}?{urllib.parse.urlencode({'smiles': key})}", headers=hdr)
+            with urllib.request.urlopen(req, timeout=60) as r:
+                resp = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError:      # the service refused the SMILES: send a molfile instead
+            req = urllib.request.Request(NMRDB_URL, method="POST",
+                                         data=json.dumps({"molfile": Chem.MolToMolBlock(molH)}).encode(),
+                                         headers={**hdr, "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                resp = json.loads(r.read().decode("utf-8"))
+        try:
+            per = _map_prediction(resp, mol, molH)
+        except Exception:        # keep the answer for troubleshooting, but don't reuse it
+            cache.with_suffix(".failed.json").write_text(json.dumps(dict(smiles=key, response=resp), indent=1),
+                                                          encoding="utf-8")
+            raise
+        cache.write_text(json.dumps(dict(smiles=key, response=resp), indent=1), encoding="utf-8")
+        return per
+    return _map_prediction(resp, mol, molH)
+
+
+def write_shift_template(mol, path, cfg):
+    """A CSV to fill with your own predicted shifts, plus a picture with the atom numbers."""
+    rows = []
+    for a in mol.GetAtoms():
+        nH = a.GetTotalNumHs()
+        if not nH:
+            continue
+        ests = estimate_shifts(a)
+        what = "OH/NH, used only if label_exchangeable=True" if a.GetSymbol() in ("O", "N", "S") else ""
+        for k, est in enumerate(ests):
+            note = "one row per proton of =CH2" if len(ests) == 2 else what
+            rows.append(dict(atom=a.GetIdx() + 1, element=a.GetSymbol(), H=nH // len(ests),
+                             ppm=est, note=note))
+    pd.DataFrame(rows).to_csv(path, index=False)
+    m = Chem.Mol(mol)
+    for a in m.GetAtoms():
+        a.SetProp("atomNote", str(a.GetIdx() + 1))
+    dr = rdMolDraw2D.MolDraw2DCairo(900, 600)
+    dr.drawOptions().annotationFontScale = 0.9
+    dr.DrawMolecule(m)
+    dr.FinishDrawing()
+    pic = Path(path).with_suffix(".png")
+    pic.write_bytes(dr.GetDrawingText())
+    return pic
+
+
+def csv_shifts(mol, path, cfg):
+    """Your own predicted shifts: a CSV with an atom number (1 = first atom of the
+    SMILES or .mol file) and a ppm value per row; several rows for one atom are
+    taken as its separate protons. Atoms left out, or left blank, use the rules."""
+    p = Path(path)
+    if not p.exists():
+        pic = write_shift_template(mol, p, cfg)
+        print(f"\nWrote {p.name}: one row per proton-bearing atom, with the atom numbers drawn in {pic.name}.\n"
+              f"Replace the ppm values with your predicted shifts (e.g. from MestReNova) and run again.\n"
+              f"Using the built-in rules for now.")
+        return {}
+    df = pd.read_csv(p, sep=None, engine="python")
+    cols = {str(c).strip().lower(): c for c in df.columns}
+    acol = next((cols[k] for k in ("atom", "atom number", "atom_number", "atom no", "no", "index") if k in cols), None)
+    pcol = next((cols[k] for k in ("ppm", "shift", "delta", "shift (ppm)", "δ") if k in cols), None)
+    if acol is None or pcol is None:
+        if df.shape[1] < 2:
+            raise ValueError(f"{p.name}: need an 'atom' column and a 'ppm' column")
+        acol, pcol = df.columns[0], df.columns[1]
+    per, bad = {}, []
+    for a, v in zip(pd.to_numeric(df[acol], errors="coerce"), pd.to_numeric(df[pcol], errors="coerce")):
+        if np.isnan(a) or np.isnan(v):
+            continue
+        i = int(a) - 1
+        if not 0 <= i < mol.GetNumAtoms() or not mol.GetAtomWithIdx(i).GetTotalNumHs():
+            bad.append(int(a))
+            continue
+        per.setdefault(i, []).append(float(v))
+    if bad:
+        print(f"  {p.name}: atom number(s) {sorted(set(bad))} have no protons in the structure and were skipped.")
+    return per
+
+
+def predicted_shifts(mol, cfg):
+    """{atom index: [ppm, ...]} from the chosen source, and a line saying what was used."""
+    src = str(cfg.get("shifts", "nmrdb") or "nmrdb")
+    if src.lower() == "rules":
+        return {}, "built-in rules"
+    try:
+        if src.lower() == "nmrdb":
+            per, name = nmrdb_shifts(mol, cfg), "nmrdb.org prediction"
+        else:
+            per, name = csv_shifts(mol, src, cfg), Path(src).name
+    except Exception as err:     # no internet, blocked by a firewall, an unexpected answer ...
+        import urllib.error
+        if isinstance(err, urllib.error.URLError):
+            why = f"could not reach nmrdb.org ({getattr(err, 'reason', err)})"
+        else:
+            why = str(err)
+        print(f"\n  Shift source '{src}' not used: {why}.\n  Falling back to the built-in rules.")
+        if src.lower() == "nmrdb" and not isinstance(err, urllib.error.URLError):
+            stem = Path(cfg["csv"]).with_suffix("")
+            print(f"  (If nmrdb.org answered but the answer could not be used, it is saved as "
+                  f"{stem.name}.nmrdb.failed.json; delete {stem.name}.nmrdb.json, if present, to ask again.)")
+        return {}, "built-in rules"
+    if not per:
+        return {}, "built-in rules"
+    missing = [a.GetIdx() + 1 for a in mol.GetAtoms() if a.GetTotalNumHs() and a.GetIdx() not in per
+               and (a.GetSymbol() == "C" or cfg.get("label_exchangeable"))]
+    note = f" (rules for atom{'s' if len(missing) > 1 else ''} {', '.join(map(str, missing))})" if missing else ""
+    return per, name + note
+
+
+# ----------------------------------------------------------------------------
 # proposal: match letters to peaks
 # ----------------------------------------------------------------------------
 def propose(envs, peaks):
-    """Choose a peak (or two neighbouring peaks, for a CH2/CH3) for each letter.
+    """Choose a peak (or two neighbouring peaks, for a CH2) for each letter.
 
     Scores each pairing by how far the peak is from the estimated shift and how
     far its integral is from the letter's proton count, rewards accounting for
@@ -320,7 +616,7 @@ def propose(envs, peaks):
     r, c = linear_sum_assignment(np.abs(est[:, None] - obs[None, :]))
     scale = float(np.median(area[c] / nH[r]))
 
-    # options: single peaks, and two neighbouring peaks together (for nH >= 2)
+    # options: single peaks, and two neighbouring peaks together (for a CH2 whose protons differ)
     opts = [[k] for k in range(len(cand))]
     for k in range(len(cand) - 1):
         if abs(cand[k]["centre"] - cand[k + 1]["centre"]) < 0.25:
@@ -330,7 +626,7 @@ def propose(envs, peaks):
         rows, costs = [], []
         for i, e in enumerate(envs):
             for o in opts:
-                if len(o) == 2 and e["nH"] < 2:
+                if len(o) == 2 and not e.get("ch2"):   # only a CH2 can show as two multiplets
                     continue
                 a = sum(cand[k]["area"] for k in o)
                 ctr = sum(cand[k]["centre"] * cand[k]["area"] for k in o) / a
@@ -590,7 +886,13 @@ def load_saved(cfg, peaks, envs):
     if not f.exists():
         return None
     d = json.loads(f.read_text(encoding="utf-8"))
-    near = lambda ppm: min(peaks, key=lambda p: abs(p["centre"] - ppm))
+    # answers saved before the shifts setting existed were made with the rules
+    if d.get("shifts", "rules") != str(cfg.get("shifts", "nmrdb")):
+        # the letters a, b, c ... follow the shift estimates, so they can differ between sources
+        print(f"\n{f.name} was made with shifts={d.get('shifts', 'rules')!r}, not {cfg.get('shifts', 'nmrdb')!r}; "
+              f"its letters may not match, so it is not offered.")
+        return None
+    near =lambda ppm: min(peaks, key=lambda p: abs(p["centre"] - ppm))
     letters = {e["letter"] for e in envs}
     assign = {L: [near(v)["n"] for v in ppms] for L, ppms in d.get("letters", {}).items() if L in letters}
     labels = {near(float(k))["n"]: v for k, v in d.get("labels", {}).items()}
@@ -599,7 +901,7 @@ def load_saved(cfg, peaks, envs):
 
 def save(cfg, peaks, assign, labels, legend):
     by_n = {p["n"]: p for p in peaks}
-    d = dict(structure=cfg["structure"],
+    d = dict(structure=cfg["structure"], shifts=str(cfg.get("shifts", "nmrdb")),
              letters={L: [round(by_n[n]["centre"], 3) for n in ns] for L, ns in assign.items()},
              labels={f"{by_n[n]['centre']:.3f}": t for n, t in labels.items()},
              legend=legend)
@@ -610,7 +912,9 @@ def run(cfg=None):
     cfg = cfg or CONFIG
     x, y = load_spectrum(cfg["csv"], cfg["solvent"])
     mol = load_structure(cfg["structure"])
-    envs = environments(mol, cfg.get("label_exchangeable", False))
+    predicted, source = predicted_shifts(mol, cfg)
+    print(f"Shift estimates from: {source}.")
+    envs = environments(mol, cfg.get("label_exchangeable", False), predicted)
     peaks = find_peaks(x, y, cfg["solvent"], cfg.get("min_peak", 0.02))
     assign, scale = propose(envs, peaks)
     labels, legend = {}, {}
