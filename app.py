@@ -77,14 +77,14 @@ def draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, out, numbers=False
 # step 1: inputs
 # ----------------------------------------------------------------------------
 st.title("Assigned ¹H NMR figure")
-st.caption("Drop in your MestReNova export, give the structure, check the proposed letters, "
+st.caption("Drop in your Bruker folder or MestReNova file, give the structure, check the proposed letters, "
            "then download a publication-ready figure. Nothing is kept after you close the page.")
 
 with st.sidebar:
     st.header("1. Your sample")
     spec_kind = st.radio("Spectrum", ["Bruker folder", "One file (.zip, .csv, .txt)"], horizontal=True,
                          help="Bruker folder: the data folder just as the instrument delivers it. "
-                              "One file: that folder zipped, or a MestReNova XY export.")
+                              "One file: that folder zipped, or a MestReNova NMR CSV file.")
     if spec_kind == "Bruker folder":
         spec_file = st.file_uploader("Your Bruker data folder, as it came from the instrument",
                                      accept_multiple_files="directory",
@@ -94,9 +94,9 @@ with st.sidebar:
                                           "are used.")
         st.caption("Click **Browse files** and choose the folder.")
     else:
-        spec_file = st.file_uploader("Zipped Bruker folder, or a MestReNova XY export",
+        spec_file = st.file_uploader("Zipped Bruker folder, or a MestReNova NMR CSV file",
                                      type=["zip", "csv", "txt", "tsv"],
-                                     help="MestReNova: File ▸ Save As… ▸ ASCII/text XY, ppm as the x unit.")
+                                     help="MestReNova: File ▸ Save As…, with Save as type set to NMR CSV File (*.csv *.txt).")
     solvent = st.selectbox("NMR solvent", list(core.SOLVENTS), index=0)
     how = st.radio("Structure", ["Paste a SMILES", "Upload a .mol file"], horizontal=True)
     smiles, mol_file = "", None
@@ -144,9 +144,8 @@ if not spec_file or not (smiles.strip() or mol_file):
                     "The spectrometer's own phasing and baseline are used.\n\n"
                     "**From MestReNova:**\n\n"
                     "1. Phase, baseline-correct and reference the spectrum.\n"
-                    "2. *File ▸ Save As…* and choose the ASCII / text **XY** option.\n"
-                    "3. Export the full spectral width with **ppm** as the x unit.\n"
-                    "4. Drop that file into the panel on the left.")
+                    "2. Choose *File ▸ Save As…* and set *Save as type* to **NMR CSV File (\\*.csv \\*.txt)**.\n"
+                    "3. Pick *One file* on the left and upload that file.")
     st.stop()
 
 # ----------------------------------------------------------------------------
@@ -196,7 +195,7 @@ except Exception as err:
     st.stop()
 if len(x) < 100:
     st.error("Couldn't read the spectrum file. It should have two columns, ppm and intensity, as "
-             "MestReNova writes them in an XY text export.")
+             "MestReNova writes them in an NMR CSV file.")
     st.stop()
 try:
     mol = core.load_structure(structure)
@@ -236,7 +235,8 @@ elif mode == "prospre":
         if len(prospre_smiles) >= 256:
             st.warning("PROSPRE accepts SMILES shorter than 256 characters, so it may refuse this one.")
     if not prospre_file:
-        st.info("Using the built-in rules until the PROSPRE file is uploaded.")
+        st.info("Using the built-in rules until the PROSPRE file is uploaded. PROSPRE takes a few "
+                "extra steps; nmrdb.org, the default, is quicker and needs no file.")
 elif mode == "rules":
     predicted, src = {}, "built-in rules"
 else:

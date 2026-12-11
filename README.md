@@ -1,7 +1,7 @@
 # nmr-assigned-figures
 
 Publication-ready ¹H NMR figures with lettered proton assignments, from
-MestReNova XY exports.
+spectra exported from MestReNova as NMR CSV files.
 
 You give the script the spectrum, the structure and the solvent. It works out
 the proton environments, estimates their shifts, picks and integrates the peaks,
@@ -34,10 +34,8 @@ cell and restart the kernel. On Anaconda, if pip fails for RDKit, use
 
 1. **Process in MestReNova**: phase, baseline-correct and reference the
    spectrum.
-2. **Export the spectrum as XY text**: *File ▸ Save As…* and choose the
-   ASCII/text XY option (wording varies a little between versions). Export the
-   full spectral width with ppm as the x unit. You get two columns: ppm and
-   intensity.
+2. **Export the spectrum**: *File ▸ Save As…* and set *Save as type* to
+   **NMR CSV File (\*.csv \*.txt)**. You get two columns: ppm and intensity.
 3. **Edit the four lines at the top of `nmr_assigned_figure.py`:**
 
    ```python
@@ -149,7 +147,7 @@ answers): `python nmr_assigned_figure.py --yes`.
 
 | Key | Meaning | Default / example |
 |---|---|---|
-| `csv` | MestReNova XY export | `"20240815_TC29_H_MeOD.1.fid.csv"` |
+| `csv` | MestReNova NMR CSV export | `"20240815_TC29_H_MeOD.1.fid.csv"` |
 | `structure` | SMILES, or a `.mol` file saved from MestReNova or ChemDraw | `"C=C(C)C(=O)OCC(O)CO"` |
 | `name` | Caption under the structure | `"GmMA (...)"` |
 | `solvent` | `CD3OD`, `DMSO`, `CDCl3` or `D2O` (sets the referencing and the grey solvent labels) | `"CD3OD"` |
