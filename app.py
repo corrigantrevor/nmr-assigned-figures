@@ -1,0 +1,315 @@
+"""
+Point-and-click version of nmr_assigned_figure.py.
+
+Run on your own computer:   streamlit run app.py
+Everything the figure needs comes from nmr_assigned_figure.py, unchanged, so
+the command-line script and this page always give the same result.
+"""
+import contextlib
+import hashlib
+import io
+import json
+import tempfile
+import threading
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+from rdkit import Chem
+
+import nmr_assigned_figure as core
+
+st.set_page_config(page_title="Assigned 1H NMR figure", layout="wide")
+DRAW_LOCK = threading.Lock()        # the figure width is a setting shared by everyone using the page
+
+
+# ----------------------------------------------------------------------------
+# helpers
+# ----------------------------------------------------------------------------
+def workdir():
+    """A private scratch folder for this browser tab (deleted when the server restarts)."""
+    if "dir" not in st.session_state:
+        st.session_state.dir = tempfile.mkdtemp(prefix="nmr_")
+    return Path(st.session_state.dir)
+
+
+def quiet(fn, *a, **k):
+    """Run one of the script's functions and keep what it prints, to show on the page."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        out = fn(*a, **k)
+    return out, buf.getvalue().strip()
+
+
+@st.cache_data(show_spinner=False, max_entries=500)
+def nmrdb_prediction(structure_key, molblock):
+    """nmrdb.org prediction, asked once per structure and remembered for everyone using the page."""
+    d = Path(tempfile.mkdtemp(prefix="nmrdb_"))
+    mol = Chem.MolFromMolBlock(molblock)
+    (pred, src), msg = quiet(core.predicted_shifts, mol, dict(csv=str(d / "x.csv"), shifts="nmrdb"))
+    if src.startswith("built-in"):
+        raise RuntimeError(msg or "nmrdb.org gave no usable answer")
+    return pred, src
+
+
+def parse_peaks(text, numbers):
+    text = str(text or "").replace(" ", "").replace("#", "")
+    if not text or text == "-":
+        return [], None
+    try:
+        ns = [int(v) for v in text.split(",") if v]
+    except ValueError:
+        return [], f"'{text}' is not a peak number"
+    bad = [n for n in ns if n not in numbers]
+    return ([], f"there is no peak #{bad[0]}") if bad else (ns, None)
+
+
+def draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, out, numbers=False, one_column=False):
+    with DRAW_LOCK:
+        core.FIG_W = 3.5 if one_column else 7.2
+        return core.draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend, str(out),
+                                show_numbers=numbers)
+
+
+# ----------------------------------------------------------------------------
+# step 1: inputs
+# ----------------------------------------------------------------------------
+st.title("Assigned ¹H NMR figure")
+st.caption("Drop in your MestReNova export, give the structure, check the proposed letters, "
+           "then download a publication-ready figure. Nothing is kept after you close the page.")
+
+with st.sidebar:
+    st.header("1. Your sample")
+    spec_file = st.file_uploader("Spectrum: MestReNova XY export (.csv or .txt)", type=["csv", "txt", "tsv"],
+                                 help="In MestReNova: process (phase, baseline, reference), then "
+                                      "File ▸ Save As… ▸ ASCII/text XY, full width, ppm as the x unit.")
+    solvent = st.selectbox("NMR solvent", list(core.SOLVENTS), index=0)
+    how = st.radio("Structure", ["Paste a SMILES", "Upload a .mol file"], horizontal=True)
+    smiles, mol_file = "", None
+    if how == "Paste a SMILES":
+        smiles = st.text_input("SMILES", placeholder="e.g. C=C(C)C(=O)OCC(O)CO",
+                               help="PubChem shows it under Names and Identifiers; in ChemDraw use "
+                                    "Edit ▸ Copy As ▸ SMILES.")
+    else:
+        mol_file = st.file_uploader("Structure (.mol), saved from MestReNova or ChemDraw", type=["mol", "sdf"])
+    name = st.text_input("Caption under the structure", placeholder="e.g. GmMA (2,3-dihydroxypropyl methacrylate)")
+
+    with st.expander("More options"):
+        source = st.radio("Shift estimates from",
+                          ["nmrdb.org (recommended)", "Built-in rules (offline)", "My own shifts (CSV)"],
+                          help="nmrdb.org receives only the structure, never your spectrum. "
+                               "Use the built-in rules for structures you must keep confidential.")
+        shift_csv = None
+        if source.startswith("My own"):
+            shift_csv = st.file_uploader("Your predicted shifts (atom, ppm)", type=["csv"])
+            st.caption("No file yet? Leave this empty, and a template with numbered atoms appears below.")
+        auto_x = st.checkbox("Fit the ppm range to the labelled peaks", value=True)
+        xr = None
+        if not auto_x:
+            c1, c2 = st.columns(2)
+            xr = (c1.number_input("From (ppm, high)", value=6.5, step=0.5),
+                  c2.number_input("To (ppm, low)", value=1.0, step=0.5))
+        min_peak = st.slider("Ignore peaks smaller than this share of the largest", 0.0, 0.2, 0.02, 0.005,
+                             format="%.3f")
+        exch = st.checkbox("Also letter OH / NH protons", value=False)
+        one_col = st.checkbox("One journal column wide (3.5 in) instead of full page (7.2 in)")
+        answers_file = st.file_uploader("Reuse answers from last time (.assignments.json)", type=["json"])
+
+if not spec_file or not (smiles.strip() or mol_file):
+    st.info("**Start in the panel on the left:** add your spectrum file, pick the solvent and give the "
+            "structure. The proposed assignment appears here.")
+    with st.expander("How to export the spectrum from MestReNova"):
+        st.markdown("1. Phase, baseline-correct and reference the spectrum.\n"
+                    "2. *File ▸ Save As…* and choose the ASCII / text **XY** option.\n"
+                    "3. Export the full spectral width with **ppm** as the x unit.\n"
+                    "4. Drop that file into the panel on the left.")
+    st.stop()
+
+# ----------------------------------------------------------------------------
+# step 2: run the script's own steps
+# ----------------------------------------------------------------------------
+wd = workdir()
+spec_bytes = spec_file.getvalue()
+spec_path = wd / "spectrum.csv"
+spec_path.write_bytes(spec_bytes)
+if mol_file:
+    struct_path = wd / "structure.mol"
+    struct_path.write_bytes(mol_file.getvalue())
+    structure = str(struct_path)
+else:
+    structure = smiles.strip()
+
+mode = "nmrdb" if source.startswith("nmrdb") else "rules" if source.startswith("Built") else "my_shifts.csv"
+cfg = dict(csv=str(spec_path), structure=structure, name=name.strip(), solvent=solvent,
+           xlim=xr, min_peak=min_peak, label_exchangeable=exch, shifts=mode)
+
+try:
+    (x, y), ref_msg = quiet(core.load_spectrum, str(spec_path), solvent)
+except Exception as err:
+    st.error(f"Couldn't read the spectrum file. It should have two columns, ppm and intensity. ({err})")
+    st.stop()
+if len(x) < 100:
+    st.error("Couldn't read the spectrum file. It should have two columns, ppm and intensity, as "
+             "MestReNova writes them in an XY text export.")
+    st.stop()
+try:
+    mol = core.load_structure(structure)
+except Exception:
+    st.error("Couldn't read the structure. Check the SMILES (or the .mol file) and try again.")
+    st.stop()
+
+notes = [ref_msg]
+if mode == "nmrdb":
+    try:
+        with st.spinner("Asking nmrdb.org for a ¹H prediction (only the structure is sent)…"):
+            predicted, src = nmrdb_prediction(Chem.MolToSmiles(mol) + "|" + Chem.MolToMolBlock(mol),
+                                              Chem.MolToMolBlock(mol))
+    except Exception as err:
+        predicted, src = {}, "built-in rules"
+        why = str(err).split("not used:")[-1].split("Falling back")[0].split(" (")[0].strip().rstrip(".")
+        st.warning(f"nmrdb.org couldn't be used this time ({why}), so the built-in rules were used "
+                   "instead. Check the letters carefully, or try again later.")
+elif mode == "rules":
+    predicted, src = {}, "built-in rules"
+else:
+    p = wd / "my_shifts.csv"
+    if shift_csv:
+        p.write_bytes(shift_csv.getvalue())
+        (predicted, src), msg = quiet(core.predicted_shifts, mol, dict(cfg, shifts=str(p)))
+        notes.append(msg)
+    else:
+        p.unlink(missing_ok=True)
+        pic, _ = quiet(core.write_shift_template, mol, p, cfg)
+        st.warning("Fill in this template with your predicted shifts (use the atom numbers in the picture), "
+                   "then upload it under More options. Using the built-in rules for now.")
+        c1, c2 = st.columns([1, 2])
+        c1.download_button("Download the template", p.read_bytes(), "my_shifts.csv", "text/csv")
+        c2.image(str(pic), width=420)
+        predicted, src = {}, "built-in rules"
+
+if src.startswith("built-in"):
+    cfg["shifts"] = "rules"         # saved answers record the source actually used
+envs = core.environments(mol, exch, predicted)
+try:
+    peaks = core.find_peaks(x, y, solvent, min_peak)
+except Exception:
+    peaks = []
+if not peaks or not envs:
+    st.error("No peaks or no protons to label were found. Check the file and the structure.")
+    st.stop()
+proposal, scale = core.propose(envs, peaks)
+numbers = {p["n"] for p in peaks}
+by_n = {p["n"]: p for p in peaks}
+
+# start a fresh set of answers whenever the inputs change
+key = hashlib.sha1(spec_bytes + json.dumps([structure, solvent, min_peak, exch, mode, src],
+                                           default=str).encode()).hexdigest()[:12]
+if st.session_state.get("key") != key or st.session_state.get("answers_name") != getattr(answers_file, "name", None):
+    assign, labels, legend = proposal, {}, {}
+    if answers_file:
+        saved_path = core.saved_path(cfg)
+        saved_path.write_bytes(answers_file.getvalue())
+        got, msg = quiet(core.load_saved, cfg, peaks, envs)
+        if got:
+            assign, labels, legend = got
+            st.success("Loaded your saved answers.")
+        else:
+            st.warning(msg or "Those saved answers don't fit this spectrum; starting from the proposal.")
+    st.session_state.update(key=key, answers_name=getattr(answers_file, "name", None),
+                            start=(assign, labels, legend), ver=st.session_state.get("ver", 0) + 1)
+assign0, labels0, legend0 = st.session_state.start
+ver = st.session_state.ver
+
+# ----------------------------------------------------------------------------
+# step 3: check and correct
+# ----------------------------------------------------------------------------
+st.markdown(f"**Shift estimates from:** {src}  ·  " + "  ·  ".join(n for n in notes if n))
+left, right = st.columns([5, 4])
+
+with right:
+    st.subheader("2. Check the letters")
+    st.caption("Each letter is a set of protons in the structure. Change **Peak #** to move a letter "
+               "(e.g. 4, or 3,4 if it spans two peaks; leave blank to drop it). Compare **nH** with "
+               "**H from integral** in the peak table to check a match.")
+    letters_df = pd.DataFrame([dict(Letter=e["letter"], Protons=e["what"], nH=e["nH"], **{"Est. ppm": e["est"]},
+                                    **{"Peak #": ",".join(map(str, assign0.get(e["letter"], [])))})
+                               for e in envs])
+    letters_ed = st.data_editor(letters_df, hide_index=True, width="stretch", key=f"letters{ver}",
+                                disabled=["Letter", "Protons", "nH", "Est. ppm"])
+
+    assign, problems = {}, []
+    for _, r in letters_ed.iterrows():
+        ns, err = parse_peaks(r["Peak #"], numbers)
+        if err:
+            problems.append(f"Letter {r['Letter']}: {err}")
+        elif ns:
+            assign[r["Letter"]] = ns
+    lettered = {n: L for L, ns in assign.items() for n in ns}
+
+    st.subheader("3. Other labels (optional)")
+    st.caption("To mark an impurity or a solvent, type a symbol such as * or ◊ next to its peak, and "
+               "what it stands for. A peak that has a letter keeps the letter.")
+    peaks_df = pd.DataFrame([dict(**{"Peak #": p["n"], "ppm": round(p["centre"], 2),
+                                     "Range": f"{p['hi']:.2f}–{p['lo']:.2f}",
+                                     "H from integral": None if p["solvent"] else round(p["area"] / scale, 2),
+                                     "Letter": "solvent" if p["solvent"] else "",
+                                     "Your label": labels0.get(p["n"], "")}) for p in peaks])
+    peaks_ed = st.data_editor(peaks_df, hide_index=True, width="stretch", key=f"peaks{ver}",
+                              disabled=["Peak #", "ppm", "Range", "H from integral", "Letter"])
+    peaks_ed["Letter"] = [("solvent" if by_n[n]["solvent"] else ",".join(
+        L for L, ns in assign.items() if n in ns)) for n in peaks_ed["Peak #"]]
+
+    labels = {}
+    for _, r in peaks_ed.iterrows():
+        t = str(r["Your label"] or "").strip()
+        if t and int(r["Peak #"]) not in lettered:
+            labels[int(r["Peak #"])] = t
+    symbols = sorted(set(labels.values()))
+    legend = {}
+    if symbols:
+        st.caption("What does each label stand for? (leave blank to keep it out of the legend)")
+        for s in symbols:
+            v = st.text_input(f"'{s}' means", value=legend0.get(s, ""), key=f"leg{ver}_{s}")
+            if v.strip():
+                legend[s] = v.strip()
+
+    for L, ns in assign.items():
+        for n in ns:
+            if by_n[n]["solvent"]:
+                problems.append(f"Letter {L} is on peak #{n}, which is the solvent.")
+    for msg in problems:
+        st.warning(msg)
+    if st.button("Undo my changes (back to the proposal)"):
+        st.session_state.update(start=(proposal, {}, {}), ver=ver + 1)
+        st.rerun()
+
+with left:
+    st.subheader("Preview")
+    st.caption("Red numbers are the peak numbers used in the tables; they are not on the final figure.")
+    prev = draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, wd / "preview.png", numbers=True,
+                one_column=one_col)
+    st.image(prev, width="stretch")
+
+# ----------------------------------------------------------------------------
+# step 4: the finished figure
+# ----------------------------------------------------------------------------
+st.divider()
+st.subheader("4. Download")
+stem = (name.split("(")[0].strip() or Path(spec_file.name).stem).replace(" ", "_") + "_1H_NMR_assigned"
+fig_png = draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, wd / "figure.png", one_column=one_col)
+c1, c2, c3, c4 = st.columns(4)
+c1.download_button("Figure (PNG, 400 dpi)", Path(fig_png).read_bytes(), f"{stem}.png", "image/png",
+                   type="primary")
+for col, ext, mime in ((c2, "pdf", "application/pdf"), (c3, "svg", "image/svg+xml")):
+    f = draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, wd / f"figure.{ext}", one_column=one_col)
+    col.download_button(f"Figure ({ext.upper()}, vector)", Path(f).read_bytes(), f"{stem}.{ext}", mime)
+core.save(cfg, peaks, assign, labels, legend)
+c4.download_button("My answers (to reuse next time)", core.saved_path(cfg).read_bytes(),
+                   f"{Path(spec_file.name).stem}.assignments.json", "application/json",
+                   help="Upload this under More options next time, and your letters come back.")
+with st.expander("See the finished figure"):
+    st.image(fig_png, width="stretch")
+if mode == "nmrdb" and src.startswith("nmrdb"):
+    st.caption("If you publish with nmrdb.org predictions, please cite: D. Banfi, L. Patiny, Chimia 2008, 62, "
+               "280–281; and Y. Binev, M. M. Marques, J. Aires-de-Sousa, J. Chem. Inf. Model. 2007, 47, "
+               "2089–2097.")
