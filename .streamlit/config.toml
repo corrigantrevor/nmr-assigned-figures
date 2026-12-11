@@ -1,0 +1,3 @@
+[server]
+# serves the files in static/ as they are, so the large before-picture is not shrunk
+enableStaticServing = true

@@ -7,18 +7,20 @@ authors:
     given-names: Trevor J.
     affiliation: "Department of Bioengineering, University of Washington"
     orcid: "https://orcid.org/0000-0002-1844-0376"
-version: 1.1.2
+version: 1.2.0
 date-released: 2026-12-11
 license: CC0-1.0
 repository-code: "https://github.com/corrigantrevor/nmr-assigned-figures"
 abstract: >-
-  A Python script that turns a processed 1H NMR spectrum exported from
-  MestReNova (two-column XY text) into a publication-ready figure: the
-  molecule drawn with RDKit, each proton environment lettered on the
-  structure, and matching letters on the peaks of the re-referenced spectrum.
-  Shift estimates for the proposed assignment come from the nmrdb.org
-  predictor by default, or from built-in additivity rules or user-supplied
-  predicted shifts.
+  A Python script and a point-and-click web page that turn a processed 1H NMR
+  spectrum into a publication-ready figure: the molecule drawn with RDKit,
+  each proton environment lettered on the structure, and matching letters on
+  the peaks of the re-referenced spectrum. The script reads spectra exported
+  from MestReNova as NMR CSV files; the web page (Streamlit) also reads Bruker
+  experiment folders straight from the spectrometer, zipped or not. Shift
+  estimates for the proposed assignment come from the nmrdb.org predictor by
+  default, or from a PROSPRE prediction file, built-in additivity rules or
+  user-supplied predicted shifts.
 keywords:
   - NMR
   - 1H NMR
@@ -27,3 +29,5 @@ keywords:
   - scientific visualization
   - matplotlib
   - RDKit
+  - Streamlit
+  - Bruker
