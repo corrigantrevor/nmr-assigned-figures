@@ -5,3 +5,4 @@ matplotlib
 Pillow
 rdkit
 streamlit>=1.40
+nmrglue>=0.10

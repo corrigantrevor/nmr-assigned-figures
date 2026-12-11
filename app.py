@@ -17,6 +17,8 @@ import pandas as pd
 import streamlit as st
 from rdkit import Chem
 
+import bruker_zip
+import prospre_csv
 import nmr_assigned_figure as core
 
 st.set_page_config(page_title="Assigned 1H NMR figure", layout="wide")
@@ -80,9 +82,11 @@ st.caption("Drop in your MestReNova export, give the structure, check the propos
 
 with st.sidebar:
     st.header("1. Your sample")
-    spec_file = st.file_uploader("Spectrum: MestReNova XY export (.csv or .txt)", type=["csv", "txt", "tsv"],
-                                 help="In MestReNova: process (phase, baseline, reference), then "
-                                      "File ▸ Save As… ▸ ASCII/text XY, full width, ppm as the x unit.")
+    spec_file = st.file_uploader("Spectrum: the zipped Bruker folder, or a MestReNova XY export",
+                                 type=["zip", "csv", "txt", "tsv"],
+                                 help="Bruker: zip the numbered experiment folder (the one holding "
+                                      "'fid' and 'pdata') and drop the .zip here. The facility's own "
+                                      "processing is used. MestReNova: File ▸ Save As… ▸ ASCII/text XY.")
     solvent = st.selectbox("NMR solvent", list(core.SOLVENTS), index=0)
     how = st.radio("Structure", ["Paste a SMILES", "Upload a .mol file"], horizontal=True)
     smiles, mol_file = "", None
@@ -96,10 +100,16 @@ with st.sidebar:
 
     with st.expander("More options"):
         source = st.radio("Shift estimates from",
-                          ["nmrdb.org (recommended)", "Built-in rules (offline)", "My own shifts (CSV)"],
-                          help="nmrdb.org receives only the structure, never your spectrum. "
-                               "Use the built-in rules for structures you must keep confidential.")
-        shift_csv = None
+                          ["nmrdb.org (recommended)", "PROSPRE (upload its CSV)", "Built-in rules (offline)",
+                           "My own shifts (CSV)"],
+                          help="nmrdb.org receives only the structure, never your spectrum. PROSPRE is "
+                               "often more accurate but runs on its own web page, so you download its "
+                               "CSV and upload it here. Use the built-in rules for structures you must "
+                               "keep confidential.")
+        shift_csv = prospre_file = None
+        if source.startswith("PROSPRE"):
+            prospre_file = st.file_uploader("PROSPRE's CSV of predicted shifts", type=["csv", "txt"])
+            st.caption("No file yet? Steps appear on the right once your spectrum and structure are in.")
         if source.startswith("My own"):
             shift_csv = st.file_uploader("Your predicted shifts (atom, ppm)", type=["csv"])
             st.caption("No file yet? Leave this empty, and a template with numbered atoms appears below.")
@@ -118,8 +128,12 @@ with st.sidebar:
 if not spec_file or not (smiles.strip() or mol_file):
     st.info("**Start in the panel on the left:** add your spectrum file, pick the solvent and give the "
             "structure. The proposed assignment appears here.")
-    with st.expander("How to export the spectrum from MestReNova"):
-        st.markdown("1. Phase, baseline-correct and reference the spectrum.\n"
+    with st.expander("Which spectrum file to use"):
+        st.markdown("**Straight from the spectrometer:** zip the numbered experiment folder "
+                    "(the one holding *fid* and *pdata*) and drop the .zip in. The spectrometer's "
+                    "own phasing and baseline are used.\n\n"
+                    "**From MestReNova:**\n\n"
+                    "1. Phase, baseline-correct and reference the spectrum.\n"
                     "2. *File ▸ Save As…* and choose the ASCII / text **XY** option.\n"
                     "3. Export the full spectral width with **ppm** as the x unit.\n"
                     "4. Drop that file into the panel on the left.")
@@ -131,7 +145,20 @@ if not spec_file or not (smiles.strip() or mol_file):
 wd = workdir()
 spec_bytes = spec_file.getvalue()
 spec_path = wd / "spectrum.csv"
-spec_path.write_bytes(spec_bytes)
+if spec_file.name.lower().endswith(".zip"):
+    try:
+        bx, by, b_solvent, b_label = bruker_zip.read(io.BytesIO(spec_bytes))
+    except Exception as err:
+        st.error("Couldn't find a processed Bruker spectrum in that zip. Zip the numbered experiment "
+                 f"folder (the one that holds 'fid' and 'pdata'). ({err})")
+        st.stop()
+    pd.DataFrame({"ppm": bx, "I": by}).to_csv(spec_path, sep="\t", header=False, index=False)
+    st.caption(f"Read the processed Bruker spectrum from {b_label}.")
+    if b_solvent and b_solvent != solvent:
+        st.warning(f"The spectrometer recorded the solvent as {b_solvent}, but {solvent} is picked "
+                   "on the left. Change it there if that's a mistake.")
+else:
+    spec_path.write_bytes(spec_bytes)
 if mol_file:
     struct_path = wd / "structure.mol"
     struct_path.write_bytes(mol_file.getvalue())
@@ -139,7 +166,8 @@ if mol_file:
 else:
     structure = smiles.strip()
 
-mode = "nmrdb" if source.startswith("nmrdb") else "rules" if source.startswith("Built") else "my_shifts.csv"
+mode = ("nmrdb" if source.startswith("nmrdb") else "prospre" if source.startswith("PROSPRE")
+        else "rules" if source.startswith("Built") else "my_shifts.csv")
 cfg = dict(csv=str(spec_path), structure=structure, name=name.strip(), solvent=solvent,
            xlim=xr, min_peak=min_peak, label_exchangeable=exch, shifts=mode)
 
@@ -169,6 +197,28 @@ if mode == "nmrdb":
         why = str(err).split("not used:")[-1].split("Falling back")[0].split(" (")[0].strip().rstrip(".")
         st.warning(f"nmrdb.org couldn't be used this time ({why}), so the built-in rules were used "
                    "instead. Check the letters carefully, or try again later.")
+elif mode == "prospre":
+    prospre_smiles = smiles.strip() if smiles.strip() else Chem.MolToSmiles(mol)
+    predicted, src = {}, "built-in rules"
+    if prospre_file:
+        try:
+            predicted = prospre_csv.shifts_for(prospre_file.getvalue(), prospre_smiles, mol)
+            src = "PROSPRE prediction"
+        except Exception as err:
+            st.warning(f"Couldn't use that PROSPRE file: {err}. Using the built-in rules for now.")
+    with st.expander("How to get the PROSPRE file", expanded=not predicted):
+        st.markdown(
+            "1. Open [PROSPRE](https://prospre.ca) in a new tab.\n"
+            "2. Paste this SMILES exactly as shown (copy it with the button at its right):")
+        st.code(prospre_smiles, language=None)
+        st.markdown(
+            f"3. Pick **{prospre_csv.SOLVENT.get(solvent, solvent)}** as the solvent and **TMS** as the "
+            "reference, then press Predict.\n"
+            "4. Download the predicted shifts as a CSV and upload it under *More options* on the left.")
+        if len(prospre_smiles) >= 256:
+            st.warning("PROSPRE accepts SMILES shorter than 256 characters, so it may refuse this one.")
+    if not prospre_file:
+        st.info("Using the built-in rules until the PROSPRE file is uploaded.")
 elif mode == "rules":
     predicted, src = {}, "built-in rules"
 else:
