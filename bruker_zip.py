@@ -1,8 +1,10 @@
-"""Read the spectrum Bruker TopSpin/IconNMR already processed, straight from a zipped data folder.
+"""Read the spectrum Bruker TopSpin/IconNMR already processed, from the data folder
+as it comes off the instrument (uploaded as a folder) or zipped.
 
-Only the few small files needed are taken out of the zip (never run, never all of it):
+Only the few small files needed are read (nothing is ever run):
 pdata/<n>/1r and procs for the spectrum, and ../../acqus for the solvent.
 """
+import io
 import posixpath
 import re
 import tempfile
@@ -16,9 +18,13 @@ MAX_1R = 64 * 1024 * 1024
 SOLVENT_NAMES = {"DMSO": "DMSO", "CDCL3": "CDCl3", "MEOD": "CD3OD", "CD3OD": "CD3OD", "D2O": "D2O"}
 
 
-def candidates(zf):
-    """Processed spectra in the zip, best first: (label, pdata dir inside the zip)."""
-    names = set(zf.namelist())
+def _norm(name):
+    return name.replace("\\", "/").lstrip("/")
+
+
+def candidates(names):
+    """Processed spectra among these file names, best first: (label, pdata folder)."""
+    names = set(names)
     out = []
     for n in names:
         if posixpath.basename(n) == "1r" and posixpath.join(posixpath.dirname(n), "procs") in names:
@@ -31,27 +37,26 @@ def candidates(zf):
     return out
 
 
-def read(zip_bytes_or_path, pdata_dir=None):
-    """Return ppm, intensity, solvent name from acqus (or None), and the label used."""
-    with zipfile.ZipFile(zip_bytes_or_path) as zf:
-        cands = candidates(zf)
-        if not cands:
-            raise ValueError("no processed spectrum (pdata/1/1r) in this zip")
-        label, d = next((c for c in cands if c[1] == pdata_dir), cands[0])
-        if zf.getinfo(d + "/1r").file_size > MAX_1R:
-            raise ValueError("the spectrum file in this zip is unexpectedly large")
-        with tempfile.TemporaryDirectory() as tmp:
-            pd_ = Path(tmp) / "pdata"
-            pd_.mkdir()
-            for f in ("1r", "procs"):
-                (pd_ / f).write_bytes(zf.read(d + "/" + f))
-            dic, data = ng.bruker.read_pdata(str(pd_), read_procs=True, read_acqus=False, scale_data=True)
-        acqus_name = posixpath.join(posixpath.dirname(posixpath.dirname(d)), "acqus")
-        solvent = None
-        if acqus_name in zf.namelist():
-            m = re.search(rb"##\$SOLVENT=\s*<([^>]*)>", zf.read(acqus_name))
-            if m:
-                solvent = SOLVENT_NAMES.get(m.group(1).decode(errors="ignore").strip().upper())
+def _from_files(files, size):
+    """files: {path: function giving the bytes}; size: {path: byte count}."""
+    cands = candidates(files)
+    if not cands:
+        raise ValueError("no processed spectrum (pdata/1/1r and procs) was found")
+    label, d = cands[0]
+    if size[d + "/1r"] > MAX_1R:
+        raise ValueError("the spectrum file is unexpectedly large")
+    with tempfile.TemporaryDirectory() as tmp:
+        pd_ = Path(tmp) / "pdata"
+        pd_.mkdir()
+        for f in ("1r", "procs"):
+            (pd_ / f).write_bytes(files[d + "/" + f]())
+        dic, data = ng.bruker.read_pdata(str(pd_), read_procs=True, read_acqus=False, scale_data=True)
+    acqus = posixpath.join(posixpath.dirname(posixpath.dirname(d)), "acqus")
+    solvent = None
+    if acqus in files:
+        m = re.search(rb"##\$SOLVENT=\s*<([^>]*)>", files[acqus]())
+        if m:
+            solvent = SOLVENT_NAMES.get(m.group(1).decode(errors="ignore").strip().upper())
     p = dic["procs"]
     data = np.asarray(data).real
     if data.ndim != 1:
@@ -59,3 +64,22 @@ def read(zip_bytes_or_path, pdata_dir=None):
     si = data.shape[-1]
     ppm = p["OFFSET"] - np.arange(si) * (p["SW_p"] / p["SF"]) / si
     return ppm, data, solvent, label
+
+
+def read(zip_bytes_or_path):
+    """From a zip. Returns ppm, intensity, solvent recorded in acqus (or None), label."""
+    with zipfile.ZipFile(zip_bytes_or_path) as zf:
+        infos = {_norm(i.filename): i for i in zf.infolist() if not i.is_dir()}
+        files = {n: (lambda i=i: zf.read(i)) for n, i in infos.items()}
+        return _from_files(files, {n: i.file_size for n, i in infos.items()})
+
+
+def read_folder(uploaded):
+    """From the files of an uploaded folder: a list of objects with .name (the path
+    inside the folder, as the browser sends it) and .getvalue()."""
+    by = {_norm(f.name): f for f in uploaded}
+    if not any("/" in n for n in by):
+        raise ValueError("the files arrived without their folder names, which can happen when a folder "
+                         "is dragged in; click Browse files and choose the folder instead")
+    files = {n: (lambda f=f: f.getvalue()) for n, f in by.items()}
+    return _from_files(files, {n: getattr(f, "size", None) or len(f.getvalue()) for n, f in by.items()})

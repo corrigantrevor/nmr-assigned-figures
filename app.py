@@ -82,11 +82,21 @@ st.caption("Drop in your MestReNova export, give the structure, check the propos
 
 with st.sidebar:
     st.header("1. Your sample")
-    spec_file = st.file_uploader("Spectrum: the zipped Bruker folder, or a MestReNova XY export",
-                                 type=["zip", "csv", "txt", "tsv"],
-                                 help="Bruker: zip the numbered experiment folder (the one holding "
-                                      "'fid' and 'pdata') and drop the .zip here. The facility's own "
-                                      "processing is used. MestReNova: File ▸ Save As… ▸ ASCII/text XY.")
+    spec_kind = st.radio("Spectrum", ["Bruker folder", "One file (.zip, .csv, .txt)"], horizontal=True,
+                         help="Bruker folder: the data folder just as the instrument delivers it. "
+                              "One file: that folder zipped, or a MestReNova XY export.")
+    if spec_kind == "Bruker folder":
+        spec_file = st.file_uploader("Your Bruker data folder, as it came from the instrument",
+                                     accept_multiple_files="directory",
+                                     help="Click Browse files and pick the sample's folder (the one "
+                                          "holding the numbered experiment folder, or that numbered "
+                                          "folder itself). The spectrometer's own phasing and baseline "
+                                          "are used.")
+        st.caption("Click **Browse files** and choose the folder.")
+    else:
+        spec_file = st.file_uploader("Zipped Bruker folder, or a MestReNova XY export",
+                                     type=["zip", "csv", "txt", "tsv"],
+                                     help="MestReNova: File ▸ Save As… ▸ ASCII/text XY, ppm as the x unit.")
     solvent = st.selectbox("NMR solvent", list(core.SOLVENTS), index=0)
     how = st.radio("Structure", ["Paste a SMILES", "Upload a .mol file"], horizontal=True)
     smiles, mol_file = "", None
@@ -129,9 +139,9 @@ if not spec_file or not (smiles.strip() or mol_file):
     st.info("**Start in the panel on the left:** add your spectrum file, pick the solvent and give the "
             "structure. The proposed assignment appears here.")
     with st.expander("Which spectrum file to use"):
-        st.markdown("**Straight from the spectrometer:** zip the numbered experiment folder "
-                    "(the one holding *fid* and *pdata*) and drop the .zip in. The spectrometer's "
-                    "own phasing and baseline are used.\n\n"
+        st.markdown("**Straight from the spectrometer:** choose *Bruker folder* and pick the sample's "
+                    "folder just as the instrument delivered it (or upload it zipped under *One file*). "
+                    "The spectrometer's own phasing and baseline are used.\n\n"
                     "**From MestReNova:**\n\n"
                     "1. Phase, baseline-correct and reference the spectrum.\n"
                     "2. *File ▸ Save As…* and choose the ASCII / text **XY** option.\n"
@@ -143,14 +153,22 @@ if not spec_file or not (smiles.strip() or mol_file):
 # step 2: run the script's own steps
 # ----------------------------------------------------------------------------
 wd = workdir()
-spec_bytes = spec_file.getvalue()
 spec_path = wd / "spectrum.csv"
-if spec_file.name.lower().endswith(".zip"):
+is_folder = isinstance(spec_file, list)
+spec_name = (spec_file[0].name.replace("\\", "/").lstrip("/").split("/")[0] if is_folder
+             else Path(spec_file.name).stem)
+if is_folder:
+    spec_bytes = b"".join(sorted(f.name.encode() + f.getvalue() for f in spec_file))
+else:
+    spec_bytes = spec_file.getvalue()
+if is_folder or spec_file.name.lower().endswith(".zip"):
     try:
-        bx, by, b_solvent, b_label = bruker_zip.read(io.BytesIO(spec_bytes))
+        bx, by, b_solvent, b_label = (bruker_zip.read_folder(spec_file) if is_folder
+                                      else bruker_zip.read(io.BytesIO(spec_bytes)))
     except Exception as err:
-        st.error("Couldn't find a processed Bruker spectrum in that zip. Zip the numbered experiment "
-                 f"folder (the one that holds 'fid' and 'pdata'). ({err})")
+        what = "folder" if is_folder else "zip"
+        st.error(f"Couldn't find a processed Bruker spectrum in that {what}. Use the sample's folder "
+                 f"from the instrument, the one that holds 'fid' and 'pdata' inside. ({err})")
         st.stop()
     pd.DataFrame({"ppm": bx, "I": by}).to_csv(spec_path, sep="\t", header=False, index=False)
     st.caption(f"Read the processed Bruker spectrum from {b_label}.")
@@ -345,7 +363,7 @@ with left:
 # ----------------------------------------------------------------------------
 st.divider()
 st.subheader("4. Download")
-stem = (name.split("(")[0].strip() or Path(spec_file.name).stem).replace(" ", "_") + "_1H_NMR_assigned"
+stem = (name.split("(")[0].strip() or spec_name).replace(" ", "_") + "_1H_NMR_assigned"
 fig_png = draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, wd / "figure.png", one_column=one_col)
 c1, c2, c3, c4 = st.columns(4)
 c1.download_button("Figure (PNG, 400 dpi)", Path(fig_png).read_bytes(), f"{stem}.png", "image/png",
@@ -355,7 +373,7 @@ for col, ext, mime in ((c2, "pdf", "application/pdf"), (c3, "svg", "image/svg+xm
     col.download_button(f"Figure ({ext.upper()}, vector)", Path(f).read_bytes(), f"{stem}.{ext}", mime)
 core.save(cfg, peaks, assign, labels, legend)
 c4.download_button("My answers (to reuse next time)", core.saved_path(cfg).read_bytes(),
-                   f"{Path(spec_file.name).stem}.assignments.json", "application/json",
+                   f"{spec_name}.assignments.json", "application/json",
                    help="Upload this under More options next time, and your letters come back.")
 with st.expander("See the finished figure"):
     st.image(fig_png, width="stretch")

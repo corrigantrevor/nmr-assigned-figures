@@ -4,5 +4,5 @@ scipy>=1.9
 matplotlib
 Pillow
 rdkit
-streamlit>=1.40
+streamlit>=1.60
 nmrglue>=0.10
