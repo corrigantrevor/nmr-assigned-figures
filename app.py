@@ -78,13 +78,15 @@ def draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, out, numbers=False
 # ----------------------------------------------------------------------------
 st.title("Assigned ¹H NMR figure")
 _here = Path(__file__).parent
-if (_here / "before.png").exists() and (_here / "after.png").exists():
-    # before.png is a real MestReNova export, shown as exported; the column widths
-    # follow the two pictures' shapes so they stand at about the same height
-    _c1, _c2, _c3, _ = st.columns([14.5, 1.2, 10, 2], vertical_alignment="center")
+if (_here / "static" / "before.png").exists() and (_here / "after.png").exists():
+    # static/before.png is a MestReNova PDF export drawn at about 2600 px wide; it is served
+    # as a static file so Streamlit doesn't shrink it, and the column widths follow the
+    # two pictures' shapes so they stand at about the same height
+    _c1, _c2, _c3, _ = st.columns([14, 1.2, 10, 2], vertical_alignment="center")
     _head = "<div style='text-align:center;font-weight:700;font-size:1.25rem;color:{}'>{}</div>"
     _c1.markdown(_head.format("#555", "MestReNova export"), unsafe_allow_html=True)
-    _c1.image(str(_here / "before.png"), width="stretch")
+    _c1.markdown("<img src='app/static/before.png' alt='MestReNova export of the GmMA spectrum' "
+                 "style='width:100%;height:auto'>", unsafe_allow_html=True)
     _c2.markdown("<div style='text-align:center'><svg width='56' height='40' viewBox='0 0 56 40'>"
                  "<path d='M4 20H40' stroke='#1F4E9C' stroke-width='8' stroke-linecap='round'/>"
                  "<path d='M34 6L52 20L34 34Z' fill='#1F4E9C'/></svg></div>", unsafe_allow_html=True)

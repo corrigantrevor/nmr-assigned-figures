@@ -316,7 +316,8 @@ it stops to ask.
 | `app.py` | The point-and-click web page (Streamlit) |
 | `bruker_zip.py` | Reads a Bruker experiment folder or zip for the web page |
 | `prospre_csv.py` | Reads a PROSPRE prediction file for the web page |
-| `before.png`, `after.png` | Before-and-after pictures shown at the top of the web page (`before.png` is a MestReNova export) |
+| `static/before.png`, `after.png` | Before-and-after pictures shown at the top of the web page (`static/before.png` is a MestReNova export) |
+| `.streamlit/config.toml` | Lets the web page serve `static/before.png` at full size |
 | `explainer.mp4` | One-minute overview video shown on the web page |
 | `requirements.txt` | Python packages |
 | `example_GmMA_1H_NMR.png` | Example figure (glycerol monomethacrylate in CD₃OD) |
