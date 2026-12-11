@@ -79,9 +79,9 @@ def draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, out, numbers=False
 st.title("Assigned ¹H NMR figure")
 _here = Path(__file__).parent
 if (_here / "before.png").exists() and (_here / "after.png").exists():
-    # each picture is shown at column width; Streamlit serves it at up to 1460 px,
-    # so it stays sharp on high-resolution screens
-    _c1, _c2, _c3, _ = st.columns([10, 1.2, 10, 3], vertical_alignment="center")
+    # before.png is a real MestReNova export, shown as exported; the column widths
+    # follow the two pictures' shapes so they stand at about the same height
+    _c1, _c2, _c3, _ = st.columns([14.5, 1.2, 10, 2], vertical_alignment="center")
     _head = "<div style='text-align:center;font-weight:700;font-size:1.25rem;color:{}'>{}</div>"
     _c1.markdown(_head.format("#555", "MestReNova export"), unsafe_allow_html=True)
     _c1.image(str(_here / "before.png"), width="stretch")
@@ -92,6 +92,9 @@ if (_here / "before.png").exists() and (_here / "after.png").exists():
     _c3.image(str(_here / "after.png"), width="stretch")
 st.caption("Drop in your Bruker folder or MestReNova file, give the structure, check the proposed letters, "
            "then download a publication-ready figure. Nothing is kept after you close the page.")
+if (_here / "explainer.mp4").exists():
+    with st.expander("Watch the one-minute overview", expanded=False):
+        st.video(str(_here / "explainer.mp4"))
 
 with st.sidebar:
     st.header("1. Your sample")
