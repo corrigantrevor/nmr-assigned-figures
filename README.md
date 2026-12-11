@@ -316,7 +316,7 @@ it stops to ask.
 | `app.py` | The point-and-click web page (Streamlit) |
 | `bruker_zip.py` | Reads a Bruker experiment folder or zip for the web page |
 | `prospre_csv.py` | Reads a PROSPRE prediction file for the web page |
-| `before_after.png` | Before-and-after picture shown at the top of the web page |
+| `before.png`, `after.png` | Before-and-after pictures shown at the top of the web page |
 | `requirements.txt` | Python packages |
 | `example_GmMA_1H_NMR.png` | Example figure (glycerol monomethacrylate in CD₃OD) |
 | `example_proposal.png` | Example proposal figure, with peak numbers |

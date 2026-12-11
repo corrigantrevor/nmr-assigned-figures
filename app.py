@@ -77,9 +77,19 @@ def draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, out, numbers=False
 # step 1: inputs
 # ----------------------------------------------------------------------------
 st.title("Assigned ¹H NMR figure")
-_before_after = Path(__file__).with_name("before_after.png")
-if _before_after.exists():
-    st.image(str(_before_after), width=1000)
+_here = Path(__file__).parent
+if (_here / "before.png").exists() and (_here / "after.png").exists():
+    # each picture is shown at column width; Streamlit serves it at up to 1460 px,
+    # so it stays sharp on high-resolution screens
+    _c1, _c2, _c3, _ = st.columns([10, 1.2, 10, 3], vertical_alignment="center")
+    _head = "<div style='text-align:center;font-weight:700;font-size:1.25rem;color:{}'>{}</div>"
+    _c1.markdown(_head.format("#555", "MestReNova export"), unsafe_allow_html=True)
+    _c1.image(str(_here / "before.png"), width="stretch")
+    _c2.markdown("<div style='text-align:center'><svg width='56' height='40' viewBox='0 0 56 40'>"
+                 "<path d='M4 20H40' stroke='#1F4E9C' stroke-width='8' stroke-linecap='round'/>"
+                 "<path d='M34 6L52 20L34 34Z' fill='#1F4E9C'/></svg></div>", unsafe_allow_html=True)
+    _c3.markdown(_head.format("#1F4E9C", "nmr-assigned-figures"), unsafe_allow_html=True)
+    _c3.image(str(_here / "after.png"), width="stretch")
 st.caption("Drop in your Bruker folder or MestReNova file, give the structure, check the proposed letters, "
            "then download a publication-ready figure. Nothing is kept after you close the page.")
 
