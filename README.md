@@ -14,10 +14,41 @@ top (protons lettered) and the matching letters on the peaks.
 
 ![Example: GmMA in CD3OD](example_GmMA_1H_NMR.png)
 
+## Web page (no coding needed)
+
+`app.py` puts the same script behind a point-and-click web page, for lab
+members who don't use Python. It runs on Streamlit Community Cloud from this
+repository, so users only need the link. On the page you:
+
+1. **Upload the spectrum**: a Bruker experiment folder as it comes from the
+   spectrometer (click *Browse files* and choose the folder), the same folder
+   zipped, or a MestReNova NMR CSV file. From a Bruker folder the page reads
+   the processed spectrum (`pdata/1`) and warns if the solvent you pick differs
+   from the one the spectrometer recorded.
+2. **Give the structure**: paste a SMILES or upload a `.mol` file, and pick the
+   solvent.
+3. **Choose the shift source**: nmrdb.org (default, quickest), a PROSPRE
+   prediction file (the page shows the SMILES and settings to use at
+   [prospre.ca](https://prospre.ca) and reads the CSV it gives you), the
+   built-in rules, or your own shifts.
+4. **Check the proposed letters**, fix any with the same short commands, and
+   download the figure and the saved assignments.
+
+To run the page on your own computer instead:
+
+```bash
+python -m pip install -r requirements.txt
+streamlit run app.py
+```
+
+If you use PROSPRE predictions in published work, please cite: Z. Sajed
+*et al.*, *Metabolites* **2024**, 14, 290 (doi:10.3390/metabo14050290).
+
 ## Requirements
 
 - Python 3.8 or later
 - numpy, pandas, SciPy (1.9 or later), matplotlib, Pillow, RDKit
+- For the web page only: Streamlit (1.60 or later) and nmrglue (0.10 or later)
 - Internet access the first time you run a structure, for the default nmrdb.org
   shift prediction (the answer is saved, and without internet the script falls
   back to its built-in rules; see [Shift estimates](#shift-estimates))
@@ -282,6 +313,9 @@ it stops to ask.
 | File | Purpose |
 |---|---|
 | `nmr_assigned_figure.py` | The script |
+| `app.py` | The point-and-click web page (Streamlit) |
+| `bruker_zip.py` | Reads a Bruker experiment folder or zip for the web page |
+| `prospre_csv.py` | Reads a PROSPRE prediction file for the web page |
 | `requirements.txt` | Python packages |
 | `example_GmMA_1H_NMR.png` | Example figure (glycerol monomethacrylate in CD₃OD) |
 | `example_proposal.png` | Example proposal figure, with peak numbers |
