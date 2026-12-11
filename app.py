@@ -77,6 +77,9 @@ def draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, out, numbers=False
 # step 1: inputs
 # ----------------------------------------------------------------------------
 st.title("Assigned ¹H NMR figure")
+_before_after = Path(__file__).with_name("before_after.png")
+if _before_after.exists():
+    st.image(str(_before_after), width=1000)
 st.caption("Drop in your Bruker folder or MestReNova file, give the structure, check the proposed letters, "
            "then download a publication-ready figure. Nothing is kept after you close the page.")
 
