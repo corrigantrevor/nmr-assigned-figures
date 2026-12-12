@@ -407,11 +407,13 @@ with right:
         st.session_state.update(start=(proposal, {}, {}), ver=ver + 1)
         st.rerun()
 
-def score_bar(v, width=90):
-    """A score as a bar coloured by band (good, check, mismatch), with the number."""
+def score_bar(v, width=90, name=None):
+    """A score as a bar coloured by band (good, check, mismatch), with the number. name picks the
+    band (a letter's or the whole assignment's); without it, the score's own band."""
     v = int(round(v))
-    col = core.band_colour(v)
-    return (f"<div style='display:flex;align-items:center;gap:6px' title='{core.band(v)}'>"
+    name = name or core.band(v)
+    col = core.band_named(name)
+    return (f"<div style='display:flex;align-items:center;gap:6px' title='{name}'>"
             f"<div style='flex:0 0 {width}px;height:12px;background:{col}2E;border-radius:3px'>"
             f"<div style='width:{max(v, 3)}%;height:100%;background:{col};border-radius:3px'></div></div>"
             f"<span style='font-variant-numeric:tabular-nums'>{v}</span></div>")
@@ -423,6 +425,7 @@ sig = core.signal_count(envs, peaks, assign)
 sig_notes = core.signal_notes(sig, envs)
 sig_score = core.signal_score(sig, peaks)
 total, set_by = core.assignment_score(rows, sig_score)
+total_band = core.assignment_band(rows, sig_score)
 
 with left:
     st.subheader("Preview")
@@ -432,12 +435,13 @@ with left:
     st.image(prev, width="stretch")
     st.markdown(
         "<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>"
-        "<b>Overall assignment score</b>" + score_bar(total, 160) +
-        f"<b style='color:{core.band_colour(total)}'>{core.band(total)}</b></div>",
+        "<b>Overall assignment score</b>" + score_bar(total, 160, total_band) +
+        f"<b style='color:{core.band_named(total_band)}'>{total_band}</b></div>",
         unsafe_allow_html=True)
     st.caption(f"The overall score is the weakest part of the assignment, here {set_by}: the lowest of "
                "the signals score and every letter's overall score, so one poor letter is never hidden "
-               "by good ones. The details are under Checks below.")
+               "by good ones. Its colour is blue only when every letter is blue, and red when any letter or the "
+               "signal check is red. The details are under Checks below.")
 
 # ----------------------------------------------------------------------------
 # checks: the number of signals for the whole spectrum, then the other three clues per letter
@@ -462,8 +466,8 @@ st.markdown("<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap
             unsafe_allow_html=True)
 st.caption("The signals score gives each proton environment full credit for a peak to itself, half "
            "credit when it shares a peak with another letter and none when it has no peak, then scales "
-           "the average by the share of the sample's integral that carries a letter. It uses the same "
-           "bands as the letters: in tests every correct assignment scored 79 or more (with up to 10% "
+           "the average by the share of the sample's integral that carries a letter. It uses the score "
+           "bands below: in tests every correct assignment scored 79 or more (with up to 10% "
            "impurity), and 85 of 86 broken ones scored under 75.")
 m1, m2, m3 = st.columns(3)
 m1.metric("Proton environments in the structure", sig["expected"])
@@ -481,8 +485,14 @@ st.markdown("**What the scores mean.** 100 means the peak sits exactly at the es
             "\n".join(f"- <span style='display:inline-block;width:0.9em;height:0.9em;border-radius:2px;"
                       f"background:{col};vertical-align:-0.1em'></span> **{lo}–{hi} {name}:** {what}."
                       for name, lo, hi, col, what in core.BANDS) +
-            "\n\nThe bands come from tests on five spectra: 18 of 19 correct letter-peak pairs scored 75 or "
-            "more overall, and 50 of 62 deliberately wrong pairs scored under 50.",
+            "\n\nThe **Overall** column is coloured by the letter's own band, which also asks whether "
+            "another letter could just as well sit on its peak:\n" +
+            "\n".join(f"- <span style='display:inline-block;width:0.9em;height:0.9em;border-radius:2px;"
+                      f"background:{col};vertical-align:-0.1em'></span> **{name}:** {what}."
+                      for name, col, what in core.LETTER_BANDS) +
+            "\n\nThe letter bands come from a benchmark on BMRB spectra with nmrdb.org shifts: a high "
+            "score alone was right only about 3 times in 4, because two letters with similar shifts both "
+            "score well wherever they go; a clear lead over the closest rival is what marks a right letter.",
             unsafe_allow_html=True)
 st.caption("**Shift** is how close the peak is to the estimate, "
            "**Integral** how close its integral is to the letter's protons, and **Splitting** whether its "
@@ -491,8 +501,9 @@ st.caption("**Shift** is how close the peak is to the estimate, "
            "current letter is ahead of it or behind it.")
 
 
-def score_table(table, score_cols):
-    """An HTML table whose score cells are bars coloured by band (good, check, mismatch), with the number."""
+def score_table(table, score_cols, bands=None):
+    """An HTML table whose score cells are bars coloured by band (good, check, mismatch), with the number.
+    bands: optional {column: [band name per row]} to colour that column by a band other than the score's."""
     import html as _h
     if not table:
         return
@@ -500,7 +511,7 @@ def score_table(table, score_cols):
     th = "".join(f"<th style='text-align:left;padding:4px 8px;font-weight:600'>{_h.escape(str(c))}</th>"
                  for c in cols)
     body = []
-    for row in table:
+    for i, row in enumerate(table):
         tds = []
         for c in cols:
             v = row[c]
@@ -508,7 +519,7 @@ def score_table(table, score_cols):
                 if v is None or (isinstance(v, float) and v != v):
                     cell = "<span style='opacity:0.6'>n/a</span>"
                 else:
-                    cell = score_bar(v)
+                    cell = score_bar(v, name=(bands or {}).get(c, [None] * len(table))[i])
             else:
                 cell = _h.escape("" if v is None else str(v))
             tds.append(f"<td style='padding:4px 8px;white-space:nowrap'>{cell}</td>")
@@ -527,7 +538,7 @@ score_tbl = [dict(Letter=r["letter"], Peak=", ".join(f"#{n}" for n in r["peaks"]
 if not use_split:
     for d in score_tbl:
         d.pop("Splitting"); d.pop("Splitting seen vs expected")
-score_table(score_tbl, set(core.RULES) | {"Overall"})
+score_table(score_tbl, set(core.RULES) | {"Overall"}, bands={"Overall": [r["band"] for r in rows]})
 if use_split:
     for f in core.splitting_flags(rows):
         st.warning(f)

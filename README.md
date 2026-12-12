@@ -187,7 +187,12 @@ and the `est. ppm` values differ a little; the assignment is the same.)
   The spectrum is first re-referenced to the first residual peak listed. Water
   moves with temperature, the amount of water and what is dissolved, so its
   window is wider than the residual's; if your water peak sits outside it, label
-  it yourself.
+  it yourself. In D₂O, where the only residual is that water peak, the script
+  keeps the file's own reference (usually set to DSS or TSP when the spectrum
+  was processed) and moves it only when the water peak is more than 0.25 ppm
+  from 4.79, which means the reference itself is off. In a benchmark on 73 BMRB
+  spectra in D₂O, forcing water to 4.79 moved half of them by more than
+  0.03 ppm and lowered the share of letters placed right from 78% to 65%.
 
 ### 2. Accept or correct
 
@@ -334,9 +339,13 @@ read as its separate protons.
   peak is split off from it.
 - **Matching** chooses, for each letter, the peak (or two neighbouring peaks,
   for a CH₂ whose two protons are split apart) that best fits both the
-  estimated shift and the proton count, with no peak used twice. It is solved
-  as one optimisation over all letters (SciPy `milp`), so the letters are
-  placed together rather than one at a time.
+  estimated shift and the proton count. It is solved as one optimisation over
+  all letters (SciPy `milp`), so the letters are placed together rather than
+  one at a time. Two or three letters may share one peak when their signals
+  overlap: the peak's integral is then compared with their protons added
+  together, and each extra letter on the peak adds a small cost (`SHARE_COST`),
+  so a peak is shared only when the integral and the estimates both point that
+  way. Otherwise no peak is used twice.
 - **Splitting** (on by default; `splitting=False` turns it off) is the third
   clue. The script counts the resolved lines in each peak and names the
   pattern (s, d, t, q, quint, sext, sept, dd, dt, td, ddd, or m). From the
@@ -391,7 +400,32 @@ read as its separate protons.
   other sat on a peak the program had cut in two, so its low score was a real
   warning. 50 of 62 wrong pairs scored under 50, 9 fell in the check band and
   3 scored 75 or more; those 3 were vinyl protons with almost the same shift,
-  which the close-call comparison below is there to catch. Where two letters could swap peaks and
+  which the close-call comparison below is there to catch.
+
+  Each letter's **Overall** bar, and the band after it, is coloured by a
+  stricter rule that also asks whether another letter could just as well sit
+  on its peak:
+
+  | Letter band | Colour | Rule |
+  |---|---|---|
+  | Good fit | blue | scores 50 or more, has its peak to itself, and leads its closest rival by 20 points or more (`SURE`) |
+  | Check | yellow | scores 50 or more, but shares its peak or another letter fits nearly as well |
+  | Mismatch | red | scores under 50 |
+
+  The overall assignment is blue only when every letter is blue, and red when
+  any letter or the signal check is red. This rule comes from a benchmark on
+  135 BMRB metabolomics spectra with nmrdb.org shifts, tuned on half of them
+  and checked on the other half (69 spectra, 309 letters). A score of 75 or
+  more alone was right for only 74 to 83% of letters, because two letters with
+  similar shifts both score well wherever they go; the lead over the closest
+  rival is what separates right from wrong. On the held-out half, 92% of blue
+  letters were right (127 letters), against 74% of yellow ones, and 14 of 15
+  spectra with every letter blue had every letter right. Red means a poor fit
+  rather than a certain mistake: since overlapping signals can share a peak,
+  few letters are red, and 6 of the 15 red letters on the held-out half were
+  right.
+
+  Where two letters could swap peaks and
   lose less than 10 points on average, the script shows them side by side as a
   close call, and it writes a *Check:* line for any letter whose peak doesn't
   show the expected splitting. The web page also lets you compare any two
