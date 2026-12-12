@@ -1063,6 +1063,37 @@ def signal_count(envs, peaks, assign):
                 split={L: nn for L, nn in have.items() if len(nn) > 1})
 
 
+def signal_score(sig, peaks):
+    """One 0-100 score for the signal check, read on the same good / check / mismatch scale as the letters.
+
+    Each proton environment earns 1 if it has a peak to itself, 1/2 if it shares its peak with another
+    letter (fine for a true overlap, but worth a look), and 0 if it has no peak. The average is then
+    scaled by the share of the sample's integral that carries a letter, so peaks no letter explains
+    (impurities, or a missing environment) pull the score down by how big they are.
+    100 = every environment has its own peak and every sample peak carries a letter."""
+    if not sig["expected"]:
+        return 0
+    on_shared = {L for Ls in sig["shared"].values() for L in Ls}
+    own = sig["own_peak"]
+    env = (own + 0.5 * len(on_shared - set(sig["missing"]))) / sig["expected"]
+    sample = [p for p in peaks if not p["solvent"]]
+    total = sum(p["area"] for p in sample) or 1.0
+    unexplained = sum(p["area"] for p in sample if p["n"] in sig["unlettered"]) / total
+    return int(round(100 * env * (1 - unexplained)))
+
+
+def assignment_score(rows, sig_score):
+    """The whole assignment in one score: the weakest part, so one red letter or a red signal check is
+    never averaged away. Returns (score, what sets it), e.g. (90, 'letter d') or (63, 'signals')."""
+    parts = [(sig_score, "signals")] + [(r["overall"], r["letter"]) for r in rows]
+    low = min(v for v, _ in parts)
+    names = [n for v, n in parts if v == low]
+    lets = [n for n in names if n != "signals"]
+    words = (["signals"] if "signals" in names else []) + \
+        ([("letter " if len(lets) == 1 else "letters ") + " and ".join(lets)] if lets else [])
+    return low, " and ".join(words)
+
+
 def signal_notes(sig, envs=None):
     """Plain sentences for the signal check: a summary first, then anything to look at."""
     what = {e["letter"]: e["what"] for e in envs or []}
@@ -1158,23 +1189,43 @@ def splitting_flags(rows):
     return out
 
 
-def draw_score_chart(rows, calls, out, info=None, signals=None):
-    """The score chart: the signal check for the whole spectrum (a list of sentences from
-    signal_notes), then a bar per clue for each letter, and the close calls side by side."""
+def _fig_bar(fig, H, x, y, v, w=0.9):
+    """A score bar in figure inches (left edge x, centre y), coloured by band, with the score and band."""
+    for frac, alpha in ((1, 0.18), (max(v, 3) / 100, 1)):
+        fig.patches.append(plt.Rectangle((x / 7.2, (y - 0.08) / H), w * frac / 7.2, 0.16 / H,
+                                         color=band_colour(v), alpha=alpha, lw=0,
+                                         transform=fig.transFigure, figure=fig))
+    fig.text((x + w + 0.06) / 7.2, y / H, f"{v}  {band(v)}", ha="left", va="center", fontsize=8,
+             fontweight="bold")
+
+
+def draw_score_chart(rows, calls, out, info=None, signals=None, signal_score=None, overall=None):
+    """The score chart: the overall score (overall = (score, what sets it), from assignment_score),
+    the signal check for the whole spectrum (sentences from signal_notes, and its score), then a bar
+    per clue for each letter, and the close calls side by side."""
     cols = list(RULES) + ["Overall"]
     nrow, ncall = len(rows), len(calls)
     sig_lines = list(signals or [])
     H = (0.55 + 0.32 * nrow + (0.6 + 1.0 * ncall if ncall else 0) + (0.25 if info else 0) +
-         (0.3 + 0.2 * len(sig_lines) if sig_lines else 0) + 0.95)
+         (0.3 + 0.2 * len(sig_lines) if sig_lines else 0) + 0.95 + (0.45 if overall else 0))
     plt.rcParams.update({"font.size": 8})
     fig = plt.figure(figsize=(7.2, H))
     top = H - 0.15
     if info:
         fig.text(0.02, (top - 0.05) / H, info, ha="left", va="top", fontsize=8, color="0.25")
         top -= 0.25
+    if overall:
+        fig.text(0.02, (top - 0.15) / H, "Overall assignment score", ha="left", va="center", fontsize=9,
+                 fontweight="bold")
+        _fig_bar(fig, H, 1.75, top - 0.15, overall[0], w=1.2)
+        fig.text(4.0 / 7.2, (top - 0.15) / H, f"set by the weakest part: {overall[1]}", ha="left",
+                 va="center", fontsize=7, color="0.3")
+        top -= 0.45
     if sig_lines:
         fig.text(0.02, (top - 0.05) / H, "Signals (whole spectrum)", ha="left", va="top", fontsize=8,
                  fontweight="bold")
+        if signal_score is not None:
+            _fig_bar(fig, H, 1.75, top - 0.11, signal_score)
         for i, line in enumerate(sig_lines):
             fig.text(0.02, (top - 0.27 - 0.2 * i) / H, ("" if i == 0 else "\u2022 ") + line, ha="left",
                      va="top", fontsize=7, color="0.15" if i == 0 else "0.3")
@@ -1284,7 +1335,10 @@ def show_scores(envs, peaks, assign, scale):
     rows = score_rows(envs, peaks, assign, scale)
     sig = signal_count(envs, peaks, assign)
     notes = signal_notes(sig, envs)
-    print(f"\nSignals (whole spectrum): {notes[0]}")
+    ss = signal_score(sig, peaks)
+    total, setby = assignment_score(rows, ss)
+    print(f"\nOverall assignment score: {total} ({band(total)}), set by the weakest part: {setby}")
+    print(f"\nSignals (whole spectrum): score {ss} ({band(ss)}). {notes[0]}")
     for n in notes[1:]:
         print(f"  - {n}")
     print("\nScores (0-100; 100 = exactly at the estimated shift, integral and splitting)")
@@ -1560,8 +1614,10 @@ def run(cfg=None):
     while True:
         show_table(envs, peaks, assign, labels, scale)
         rows, calls = show_scores(envs, peaks, assign, scale)
-        draw_score_chart(rows, calls, f"{stem}_scores.png",
-                         signals=signal_notes(signal_count(envs, peaks, assign), envs))
+        sig = signal_count(envs, peaks, assign)
+        ss = signal_score(sig, peaks)
+        draw_score_chart(rows, calls, f"{stem}_scores.png", signals=signal_notes(sig, envs),
+                         signal_score=ss, overall=assignment_score(rows, ss))
         prop = draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend,
                            f"{stem}_proposal.png", show_numbers=True)
         _show(prop)

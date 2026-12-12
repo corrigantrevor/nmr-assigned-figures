@@ -134,7 +134,9 @@ Peaks
   #9     1.95    2.09-1.81          3.16          f                s
   #10    1.24    1.28-1.19          0.11                           t, J 11.9 Hz
 
-Signals (whole spectrum): 6 proton environments expected from the structure, 8 sample peaks found; 6 of 6 environments have a peak to themselves.
+Overall assignment score: 90 (Good fit), set by the weakest part: letter d
+
+Signals (whole spectrum): score 94 (Good fit). 6 proton environments expected from the structure, 8 sample peaks found; 6 of 6 environments have a peak to themselves.
   - Peaks #6, #10 carry no letter: an impurity, a second solvent or water, or an environment the structure doesn't show?
 
 Scores (0-100; 100 = exactly at the estimated shift, integral and splitting)
@@ -353,7 +355,21 @@ read as its separate protons.
   sample peaks, and how many environments have a peak to themselves. It lists
   any letter with no peak, any peak that carries two letters (fine if they
   overlap, otherwise one environment is missing its peak), any letter spread
-  over two peaks, and any peak without a letter.
+  over two peaks, and any peak without a letter. It also gets a score from 0
+  to 100, in the same colour bands as the letters (below): each environment
+  earns full credit for a peak to itself, half credit when it shares a peak
+  with another letter and none when it has no peak, and the average is scaled
+  by the share of the sample's integral that carries a letter. 100 means every
+  environment has its own peak and every sample peak has a letter. In tests on
+  the five spectra below, every correct assignment scored 88 to 100, and still
+  79 or more with an unlettered impurity of up to 10% of the integral; 85 of 86
+  broken ones (a letter missing, a letter on the wrong peak, the wrong
+  structure, or an impurity of 50%) scored under 75.
+- **Overall assignment score** is the weakest part of the assignment: the
+  lowest of the signals score and every letter's overall score, with what sets
+  it. It is the lowest rather than the average so that one poor letter is
+  never hidden by good ones. It is printed first, drawn at the top of the
+  score chart, and shown on the web page right under the spectrum preview.
 - **Scores** for the other three clues follow (and are drawn as
   `<out>_scores.png`, with the signal check at the top; on the web page as a
   chart): *Shift*, *Integral* and *Splitting*, each from 0 to 100, with an
