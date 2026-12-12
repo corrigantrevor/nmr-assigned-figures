@@ -906,6 +906,29 @@ SHIFT_SD = 0.25        # ppm: a shift this far from the estimate scores 61, twic
 INTEGRAL_SD = 0.35     # in log2 units: 1.3 H for a 1 H letter scores 72, 1.5 H scores 25
 CLOSE = 10             # points: a swap that changes the average score by less than this is a close call
 
+# What a score means. The bands were set by scoring every correct letter-peak pair and every wrong
+# one (each letter on another letter's peak) in five test spectra (GmMA and four synthetic ones,
+# shifts from the built-in rules): 18 of 19 correct pairs scored 75 or more overall (the other was
+# a peak the program had cut in two), and 50 of 62 wrong pairs scored under 50.
+GOOD, CHECK = 75, 50
+BANDS = (("Good fit", GOOD, 100, BLUE,
+          "within about 0.2 ppm of the estimate, integral within about 20%, splitting as expected"),
+         ("Check", CHECK, GOOD - 1, "#D9A300",
+          "0.2 to 0.3 ppm off, integral 20 to 33% off, or one line short or one too many"),
+         ("Mismatch", 0, CHECK - 1, "#DC3C3D",
+          "more than 0.3 ppm off, integral off by more than a third, or a clearly different pattern"))
+
+
+def band(v):
+    """The band a score falls in: 'Good fit', 'Check' or 'Mismatch' (None for no score)."""
+    if v is None:
+        return None
+    return next(b[0] for b in BANDS if v >= b[1])
+
+
+def band_colour(v):
+    return next(b[3] for b in BANDS if b[0] == band(v)) if v is not None else "0.92"
+
 
 def _group(ps):
     a = sum(p["area"] for p in ps)
@@ -1096,7 +1119,7 @@ def draw_score_chart(rows, calls, out, info=None, signals=None):
     nrow, ncall = len(rows), len(calls)
     sig_lines = list(signals or [])
     H = (0.55 + 0.32 * nrow + (0.6 + 1.0 * ncall if ncall else 0) + (0.25 if info else 0) +
-         (0.3 + 0.2 * len(sig_lines) if sig_lines else 0))
+         (0.3 + 0.2 * len(sig_lines) if sig_lines else 0) + 0.95)
     plt.rcParams.update({"font.size": 8})
     fig = plt.figure(figsize=(7.2, H))
     top = H - 0.15
@@ -1110,6 +1133,18 @@ def draw_score_chart(rows, calls, out, info=None, signals=None):
             fig.text(0.02, (top - 0.27 - 0.2 * i) / H, ("" if i == 0 else "\u2022 ") + line, ha="left",
                      va="top", fontsize=7, color="0.15" if i == 0 else "0.3")
         top -= 0.3 + 0.2 * len(sig_lines) + 0.05
+    # the scale: what each band of scores means
+    fig.text(0.02, (top - 0.05) / H, "Score scale (100 = peak exactly at the estimated shift, integral exactly "
+             "the letter's protons, splitting exactly as the n+1 rule predicts)", ha="left", va="top",
+             fontsize=8, fontweight="bold")
+    for i, (name, lo, hi, col, what) in enumerate(BANDS):
+        yy = top - 0.38 - 0.19 * i
+        fig.patches.append(plt.Rectangle((0.02, (yy - 0.06) / H), 0.25 / 7.2, 0.12 / H, color=col,
+                                         transform=fig.transFigure, figure=fig, lw=0))
+        fig.text(0.02 + 0.32 / 7.2, yy / H, f"{lo}-{hi}  {name}:", ha="left", va="center", fontsize=7,
+                 fontweight="bold")
+        fig.text(0.02 + 1.45 / 7.2, yy / H, what, ha="left", va="center", fontsize=7, color="0.25")
+    top -= 0.95
     x0, cw, bw = 1.2, 0.98, 0.72           # inches: first bar column, column width, bar width
     fig.text(0.02, (top - 0.15) / H, "Letter", fontsize=8, fontweight="bold", va="center")
     for j, c in enumerate(cols + ["Closest rival (points)"]):
@@ -1120,7 +1155,7 @@ def draw_score_chart(rows, calls, out, info=None, signals=None):
     ax.set_ylim(0, H)
     ax.axis("off")
     for r in rows:
-        ax.text(0.02 * 7.2, y, f"{r['letter']}", color=BLUE, fontweight="bold", fontsize=10, va="center")
+        ax.text(0.02 * 7.2, y, f"{r['letter']}", color="0.1", fontweight="bold", fontsize=10, va="center")
         ax.text(0.3, y, r["what"].replace("CH2 (one of =CH2)", "=CH2, 1 of 2 H")[:16], fontsize=7,
                 color="0.35", va="center")
         if r.get("rival"):
@@ -1130,17 +1165,18 @@ def draw_score_chart(rows, calls, out, info=None, signals=None):
         vals = [r["scores"][k] for k in RULES] + [r["overall"]]
         for j, v in enumerate(vals):
             bx = x0 + j * cw
-            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw, 0.18, color="0.92", lw=0))
+            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw, 0.18, color="0.92" if v is None else band_colour(v),
+                                       alpha=1 if v is None else 0.18, lw=0))
             if v is None:
                 ax.text(bx + 0.04, y, "n/a", fontsize=7, color="0.45", va="center")
                 continue
-            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw * v / 100, 0.18,
-                                       color=BLUE if j < len(RULES) else "0.15", lw=0))
+            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw * max(v, 3) / 100, 0.18,
+                                       color=band_colour(v), lw=0))
             ax.text(bx + bw + 0.03, y, f"{v}", fontsize=7, color="0.1", va="center")
         y -= 0.32
     if calls:
         y -= 0.15
-        ax.text(0.02 * 7.2, y, "Close calls: the letter on the peak (blue) against its rival (amber); "
+        ax.text(0.02 * 7.2, y, "Close calls: the letter on the peak (top row) against its rival (bottom row); "
                 f"shown when the lead is under {CLOSE} points or the rival fits better",
                 fontsize=8, fontweight="bold", va="center")
         y -= 0.3
@@ -1150,18 +1186,20 @@ def draw_score_chart(rows, calls, out, info=None, signals=None):
             ax.text(0.02 * 7.2, y - 0.2, f"Peak #{c['peak']}:\n{head}", fontsize=7, va="center")
             for j, k in enumerate(list(RULES) + ["Overall"]):
                 bx = x0 + j * cw
-                for i, (who, col) in enumerate(((c["mine"], BLUE), (c["theirs"], "#B8641A"))):
+                for i, who in enumerate((c["mine"], c["theirs"])):
                     v = who["overall"] if k == "Overall" else who["scores"][k]
                     yy = y - 0.08 - 0.24 * i
-                    ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw, 0.16, color="0.92", lw=0))
+                    ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw, 0.16, lw=0,
+                                               color="0.92" if v is None else band_colour(v),
+                                               alpha=1 if v is None else 0.18))
                     lab = c["letter"] if i == 0 else c["rival"]
                     if j == 0:
-                        ax.text(bx - 0.06, yy, lab, fontsize=7, color=col, fontweight="bold",
+                        ax.text(bx - 0.06, yy, lab, fontsize=7, color="0.1", fontweight="bold",
                                 va="center", ha="right")
                     if v is None:
                         ax.text(bx + 0.04, yy, "n/a", fontsize=6.5, color="0.45", va="center")
                     else:
-                        ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw * v / 100, 0.16, color=col, lw=0))
+                        ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw * max(v, 3) / 100, 0.16, color=band_colour(v), lw=0))
                         ax.text(bx + bw + 0.03, yy, f"{v}", fontsize=6.5, color="0.1", va="center")
             y -= 0.9
     fig.savefig(out, dpi=200, bbox_inches="tight")
@@ -1203,13 +1241,15 @@ def show_scores(envs, peaks, assign, scale):
     print(f"\nSignals (whole spectrum): {notes[0]}")
     for n in notes[1:]:
         print(f"  - {n}")
-    print("\nScores (0-100)")
-    print("  letter  shift  integral  splitting  overall   closest rival")
+    print("\nScores (0-100; 100 = exactly at the estimated shift, integral and splitting)")
+    for name, lo, hi, _, what in BANDS:
+        print(f"  {lo:>2}-{hi:<3} {name}: {what}")
+    print("  letter  shift  integral  splitting  overall             closest rival")
     fmt = lambda v: "  n/a" if v is None else f"{v:5d}"
     for r in rows:
         sc = r["scores"]
         print(f"  {r['letter']:<6}  {fmt(sc['Shift']):>5}  {fmt(sc['Integral']):>8}  "
-              f"{fmt(sc['Splitting']):>9}  {r['overall']:>7}   " +
+              f"{fmt(sc['Splitting']):>9}  {r['overall']:>7} {('(' + band(r['overall']) + ')'):<11}  " +
               (f"{r['rival']}, " + (f"{r['lead']:g} points behind" if r["lead"] >= 0 else
                f"{-r['lead']:g} points ahead") if r["rival"] else "").rstrip())
     calls = close_calls(envs, peaks, assign, scale)

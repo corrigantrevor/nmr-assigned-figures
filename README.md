@@ -137,14 +137,17 @@ Peaks
 Signals (whole spectrum): 6 proton environments expected from the structure, 8 sample peaks found; 6 of 6 environments have a peak to themselves.
   - Peaks #6, #10 carry no letter: an impurity, a second solvent or water, or an environment the structure doesn't show?
 
-Scores (0-100)
-  letter  shift  integral  splitting  overall   closest rival
-  a          99        99        100       99   b, 28 points behind
-  b          99        95        100       98   a, 28 points behind
-  c         100        99        100      100   e, 31 points behind
-  d          79        91        100       90   c, 39.5 points behind
-  e         100        96        100       98   c, 31 points behind
-  f          84        98        100       94   e, 62.5 points behind
+Scores (0-100; 100 = exactly at the estimated shift, integral and splitting)
+  75-100 Good fit: within about 0.2 ppm of the estimate, integral within about 20%, splitting as expected
+  50-74  Check: 0.2 to 0.3 ppm off, integral 20 to 33% off, or one line short or one too many
+   0-49  Mismatch: more than 0.3 ppm off, integral off by more than a third, or a clearly different pattern
+  letter  shift  integral  splitting  overall             closest rival
+  a          99        99        100       99 (Good fit)   b, 28 points behind
+  b          99        95        100       98 (Good fit)   a, 28 points behind
+  c         100        99        100      100 (Good fit)   e, 31 points behind
+  d          79        91        100       90 (Good fit)   c, 39.5 points behind
+  e         100        96        100       98 (Good fit)   c, 31 points behind
+  f          84        98        100       94 (Good fit)   e, 62.5 points behind
 ```
 
 (This example was run with `shifts="rules"`. With the default nmrdb.org
@@ -333,9 +336,26 @@ read as its separate protons.
   over two peaks, and any peak without a letter.
 - **Scores** for the other three clues follow (and are drawn as
   `<out>_scores.png`, with the signal check at the top; on the web page as a
-  chart): *Shift*, *Integral* and *Splitting*, each from 0 to 100 (100 is a
-  perfect fit, lower is worse), with an overall score (their average) and each
-  letter's closest rival for its peak. Where two letters could swap peaks and
+  chart): *Shift*, *Integral* and *Splitting*, each from 0 to 100, with an
+  overall score (their average) and each letter's closest rival for its peak.
+  100 means the peak sits exactly at the estimated shift, its integral exactly
+  matches the letter's proton count, and its number of lines is exactly what
+  the n+1 rule predicts. The bars are coloured by band:
+
+  | Score | Band | Colour | What it usually means |
+  |---|---|---|---|
+  | 75–100 | Good fit | blue | within about 0.2 ppm of the estimate, integral within about 20%, splitting as expected |
+  | 50–74 | Check | yellow | 0.2 to 0.3 ppm off, integral 20 to 33% off, or one line short or one too many |
+  | 0–49 | Mismatch | red | more than 0.3 ppm off, integral off by more than a third, or a clearly different pattern |
+
+  The bands were set by scoring every correct letter-peak pair, and every
+  deliberately wrong one (each letter put on another letter's peak), in five
+  test spectra (the GmMA spectrum here and four synthetic ones, with
+  rule-based shifts). 18 of 19 correct pairs scored 75 or more overall; the
+  other sat on a peak the program had cut in two, so its low score was a real
+  warning. 50 of 62 wrong pairs scored under 50, 9 fell in the check band and
+  3 scored 75 or more; those 3 were vinyl protons with almost the same shift,
+  which the close-call comparison below is there to catch. Where two letters could swap peaks and
   lose less than 10 points on average, the script shows them side by side as a
   close call, and it writes a *Check:* line for any letter whose peak doesn't
   show the expected splitting. The web page also lets you compare any two
