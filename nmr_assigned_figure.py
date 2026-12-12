@@ -898,9 +898,10 @@ def propose(envs, peaks, split_weight=1.0):
 
 
 # ----------------------------------------------------------------------------
-# scores: how well each letter fits its peak, by the four textbook clues
+# scores: the number of signals for the spectrum as a whole, and how well each letter fits
+# its peak by the other three textbook clues
 # ----------------------------------------------------------------------------
-RULES = ("Signals", "Shift", "Integral", "Splitting")
+RULES = ("Shift", "Integral", "Splitting")
 SHIFT_SD = 0.25        # ppm: a shift this far from the estimate scores 61, twice as far 14
 INTEGRAL_SD = 0.35     # in log2 units: 1.3 H for a 1 H letter scores 72, 1.5 H scores 25
 CLOSE = 10             # points: a swap that changes the average score by less than this is a close call
@@ -913,22 +914,20 @@ def _group(ps):
 
 def letter_scores(e, ps, scale, nH_on_peak=None, shared=False):
     """Scores (0-100) for letter e on peaks ps, one per clue, with the numbers behind them.
+    (The number of signals is a check on the whole spectrum: see signal_count.)
 
-    Signals:   1 if the letter has its peak to itself (two peaks allowed for a CH2 whose
-               protons differ), 0.6 if it shares the peak with another letter, 0 if it has none.
     Shift:     closeness of the peak to the estimated shift.
     Integral:  closeness of the integral to the protons on the peak.
     Splitting: whether the number of lines fits the n+1 pattern (see splitting_fit);
                not scored for a shared peak, where two patterns overlap."""
     if not ps:
-        return dict(scores=dict(Signals=0, Shift=None, Integral=None, Splitting=None), overall=0,
-                    detail=dict(Signals="no peak", Shift="", Integral="", Splitting=describe_expected(e)))
+        return dict(scores=dict(Shift=None, Integral=None, Splitting=None), overall=0,
+                    detail=dict(Shift="no peak", Integral="no peak", Splitting=describe_expected(e)))
     a, ctr = _group(ps)
     H = a / scale
     want = nH_on_peak or e["nH"]
     d = ctr - e["est"]
-    sc = dict(Signals=1.0 if not shared and (len(ps) == 1 or e.get("ch2")) else 0.6 if shared else 0.3,
-              Shift=float(np.exp(-0.5 * (d / SHIFT_SD) ** 2)),
+    sc = dict(Shift=float(np.exp(-0.5 * (d / SHIFT_SD) ** 2)),
               Integral=float(np.exp(-0.5 * (np.log2(max(H, 1e-6) / want) / INTEGRAL_SD) ** 2)),
               Splitting=None)
     if not shared:
@@ -936,8 +935,7 @@ def letter_scores(e, ps, scale, nH_on_peak=None, shared=False):
         fits = [f for f in fits if f is not None]
         sc["Splitting"] = float(np.mean(fits)) if fits else None
     obs = "; ".join(describe_observed(p) for p in ps)
-    det = dict(Signals=("shares the peak" if shared else "own peak" if len(ps) == 1 else "two peaks"),
-               Shift=f"{ctr:.2f} vs est. {e['est']:.2f} ppm ({d:+.2f})",
+    det = dict(Shift=f"{ctr:.2f} vs est. {e['est']:.2f} ppm ({d:+.2f})",
                Integral=f"{H:.2f} H vs {want:g} H" + (" on the peak" if shared else ""),
                Splitting=("not checked: two letters share the peak" if shared else
                           f"{obs} vs expected {describe_expected(e)}"))
@@ -969,11 +967,56 @@ def score_rows(envs, peaks, assign, scale):
 
 
 def signal_count(envs, peaks, assign):
-    """The first clue for the spectrum as a whole: how many signals the structure predicts,
-    how many sample peaks there are, and which peaks carry no letter."""
+    """The first clue, for the spectrum as a whole: the number of signals.
+
+    expected:   proton environments in the structure (one letter each)
+    found:      sample peaks in the spectrum (solvent left out)
+    own_peak:   letters with a peak to themselves (a CH2 whose two H differ may use two)
+    missing:    letters with no peak
+    unlettered: sample peaks without a letter (an impurity, or a letter spread over two peaks?)
+    shared:     {peak: letters} for peaks that carry two or more letters (overlap, or a mistake?)
+    split:      {letter: peaks} for letters spread over two peaks"""
     sample = [p for p in peaks if not p["solvent"]]
-    used = {n for ns in assign.values() for n in ns}
-    return dict(expected=len(envs), found=len(sample), unlettered=[p["n"] for p in sample if p["n"] not in used])
+    ns = {p["n"] for p in sample}
+    on_peak = {}
+    for L, nn in assign.items():
+        for n in nn:
+            if n in ns:
+                on_peak.setdefault(n, []).append(L)
+    shared = {n: Ls for n, Ls in sorted(on_peak.items()) if len(Ls) > 1}
+    letters = [e["letter"] for e in envs]
+    have = {L: [n for n in assign.get(L, []) if n in ns] for L in letters}
+    return dict(expected=len(envs), found=len(sample),
+                own_peak=sum(1 for L in letters if have[L] and not any(n in shared for n in have[L])),
+                missing=[L for L in letters if not have[L]],
+                unlettered=[p["n"] for p in sample if p["n"] not in on_peak],
+                shared=shared,
+                split={L: nn for L, nn in have.items() if len(nn) > 1})
+
+
+def signal_notes(sig, envs=None):
+    """Plain sentences for the signal check: a summary first, then anything to look at."""
+    what = {e["letter"]: e["what"] for e in envs or []}
+    nm = lambda L: f"{L} ({what[L]})" if L in what else L
+    plural = lambda k, w: f"{k} {w}{'' if k == 1 else 's'}"
+    out = [f"{plural(sig['expected'], 'proton environment')} expected from the structure, "
+           f"{plural(sig['found'], 'sample peak')} found; "
+           f"{sig['own_peak']} of {sig['expected']} environments have a peak to themselves."]
+    for L in sig["missing"]:
+        out.append(f"Letter {nm(L)} has no peak: missing from the spectrum, hidden under the solvent, "
+                   "or overlapping another letter?")
+    for n, Ls in sig["shared"].items():
+        out.append(f"Peak #{n} carries {' and '.join(nm(L) for L in Ls)}: fine if their signals "
+                   "overlap, otherwise one environment is missing its own peak.")
+    for L, nn in sig["split"].items():
+        out.append(f"Letter {nm(L)} spans peaks {' and '.join(f'#{n}' for n in nn)}: expected if its "
+                   "protons differ (a CH2 next to a stereocentre), otherwise check.")
+    if sig["unlettered"]:
+        k = len(sig["unlettered"])
+        out.append(f"Peak{'s' if k > 1 else ''} {', '.join(f'#{n}' for n in sig['unlettered'])} "
+                   f"{'carry' if k > 1 else 'carries'} no letter: an impurity, a second solvent "
+                   "or water, or an environment the structure doesn't show?")
+    return out
 
 
 def rivals(envs, peaks, assign, scale):
@@ -1046,17 +1089,27 @@ def splitting_flags(rows):
     return out
 
 
-def draw_score_chart(rows, calls, out, info=None):
-    """The score chart: a bar per clue for each letter, and the close calls side by side."""
+def draw_score_chart(rows, calls, out, info=None, signals=None):
+    """The score chart: the signal check for the whole spectrum (a list of sentences from
+    signal_notes), then a bar per clue for each letter, and the close calls side by side."""
     cols = list(RULES) + ["Overall"]
     nrow, ncall = len(rows), len(calls)
-    H = 0.55 + 0.32 * nrow + (0.6 + 1.0 * ncall if ncall else 0) + (0.25 if info else 0)
+    sig_lines = list(signals or [])
+    H = (0.55 + 0.32 * nrow + (0.6 + 1.0 * ncall if ncall else 0) + (0.25 if info else 0) +
+         (0.3 + 0.2 * len(sig_lines) if sig_lines else 0))
     plt.rcParams.update({"font.size": 8})
     fig = plt.figure(figsize=(7.2, H))
     top = H - 0.15
     if info:
         fig.text(0.02, (top - 0.05) / H, info, ha="left", va="top", fontsize=8, color="0.25")
         top -= 0.25
+    if sig_lines:
+        fig.text(0.02, (top - 0.05) / H, "Signals (whole spectrum)", ha="left", va="top", fontsize=8,
+                 fontweight="bold")
+        for i, line in enumerate(sig_lines):
+            fig.text(0.02, (top - 0.27 - 0.2 * i) / H, ("" if i == 0 else "\u2022 ") + line, ha="left",
+                     va="top", fontsize=7, color="0.15" if i == 0 else "0.3")
+        top -= 0.3 + 0.2 * len(sig_lines) + 0.05
     x0, cw, bw = 1.2, 0.98, 0.72           # inches: first bar column, column width, bar width
     fig.text(0.02, (top - 0.15) / H, "Letter", fontsize=8, fontweight="bold", va="center")
     for j, c in enumerate(cols + ["Closest rival (points)"]):
@@ -1146,14 +1199,16 @@ def show_scores(envs, peaks, assign, scale):
     """Print the score for each clue, the close calls and any splitting that doesn't fit."""
     rows = score_rows(envs, peaks, assign, scale)
     sig = signal_count(envs, peaks, assign)
-    print(f"\nScores (0-100)   signals: {sig['expected']} expected from the structure, "
-          f"{sig['found']} sample peaks found" +
-          (f", {', '.join(f'#{n}' for n in sig['unlettered'])} without a letter" if sig["unlettered"] else ""))
-    print("  letter  signals  shift  integral  splitting  overall   closest rival")
+    notes = signal_notes(sig, envs)
+    print(f"\nSignals (whole spectrum): {notes[0]}")
+    for n in notes[1:]:
+        print(f"  - {n}")
+    print("\nScores (0-100)")
+    print("  letter  shift  integral  splitting  overall   closest rival")
     fmt = lambda v: "  n/a" if v is None else f"{v:5d}"
     for r in rows:
         sc = r["scores"]
-        print(f"  {r['letter']:<6}  {fmt(sc['Signals']):>7}  {fmt(sc['Shift']):>5}  {fmt(sc['Integral']):>8}  "
+        print(f"  {r['letter']:<6}  {fmt(sc['Shift']):>5}  {fmt(sc['Integral']):>8}  "
               f"{fmt(sc['Splitting']):>9}  {r['overall']:>7}   " +
               (f"{r['rival']}, " + (f"{r['lead']:g} points behind" if r["lead"] >= 0 else
                f"{-r['lead']:g} points ahead") if r["rival"] else "").rstrip())
@@ -1419,7 +1474,8 @@ def run(cfg=None):
     while True:
         show_table(envs, peaks, assign, labels, scale)
         rows, calls = show_scores(envs, peaks, assign, scale)
-        draw_score_chart(rows, calls, f"{stem}_scores.png")
+        draw_score_chart(rows, calls, f"{stem}_scores.png",
+                         signals=signal_notes(signal_count(envs, peaks, assign), envs))
         prop = draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend,
                            f"{stem}_proposal.png", show_numbers=True)
         _show(prop)

@@ -134,14 +134,17 @@ Peaks
   #9     1.95    2.09-1.81          3.16          f                s
   #10    1.24    1.28-1.19          0.11                           t, J 11.9 Hz
 
-Scores (0-100)   signals: 6 expected from the structure, 8 sample peaks found, #6, #10 without a letter
-  letter  signals  shift  integral  splitting  overall   closest rival
-  a           100     99        99        100       99   b, 21 points behind
-  b           100     99        95        100       98   a, 21 points behind
-  c           100    100        99        100      100   e, 23.5 points behind
-  d           100     79        91        100       93   c, 30 points behind
-  e           100    100        96        100       99   c, 23.5 points behind
-  f           100     84        98        100       95   b, 46.5 points behind
+Signals (whole spectrum): 6 proton environments expected from the structure, 8 sample peaks found; 6 of 6 environments have a peak to themselves.
+  - Peaks #6, #10 carry no letter: an impurity, a second solvent or water, or an environment the structure doesn't show?
+
+Scores (0-100)
+  letter  shift  integral  splitting  overall   closest rival
+  a          99        99        100       99   b, 28 points behind
+  b          99        95        100       98   a, 28 points behind
+  c         100        99        100      100   e, 31 points behind
+  d          79        91        100       90   c, 39.5 points behind
+  e         100        96        100       98   c, 31 points behind
+  f          84        98        100       94   e, 62.5 points behind
 ```
 
 (This example was run with `shifts="rules"`. With the default nmrdb.org
@@ -156,7 +159,8 @@ and the `est. ppm` values differ a little; the assignment is the same.)
 - **"expected splitting"** and **"splitting"** compare the pattern each letter
   should show (n+1 rule) with the pattern read from its peak. J values use the
   `mhz` setting.
-- **Scores** rate each letter on the four textbook clues; see
+- **Signals** check the whole spectrum (environments against peaks), and
+  **Scores** rate each letter on shift, integral and splitting; see
   [How the proposal is made](#how-the-proposal-is-made-and-its-limits).
 - **Solvent and water peaks** are found and labelled in grey automatically.
 
@@ -321,16 +325,21 @@ read as its separate protons.
   adds a small penalty to that pairing, enough to settle a close call between
   two letters but not to overrule a clear shift and integral match. Peaks that
   hold two letters aren't checked, because the patterns overlap.
-- **Scores** for the four textbook clues are printed after the tables (and
-  drawn as `<out>_scores.png`; on the web page as a chart): *Signals* (does the
-  letter have its own peak; the total number of environments against the
-  number of sample peaks is given above the table), *Shift*, *Integral* and
-  *Splitting*, each from 0 to 100 (100 is a perfect fit, lower is worse), with an overall score and each letter's
-  closest rival for its peak. Where two letters could swap peaks and lose less
-  than 10 points on average, the script shows them side by side as a close
-  call, and it writes a *Check:* line for any letter whose peak doesn't show
-  the expected splitting. The web page also lets you compare any two letters on
-  any peak. The four clues are the standard ones for reading a ¹H spectrum:
+- **Signals** are checked for the spectrum as a whole, printed after the
+  tables: the number of proton environments in the structure, the number of
+  sample peaks, and how many environments have a peak to themselves. It lists
+  any letter with no peak, any peak that carries two letters (fine if they
+  overlap, otherwise one environment is missing its peak), any letter spread
+  over two peaks, and any peak without a letter.
+- **Scores** for the other three clues follow (and are drawn as
+  `<out>_scores.png`, with the signal check at the top; on the web page as a
+  chart): *Shift*, *Integral* and *Splitting*, each from 0 to 100 (100 is a
+  perfect fit, lower is worse), with an overall score (their average) and each
+  letter's closest rival for its peak. Where two letters could swap peaks and
+  lose less than 10 points on average, the script shows them side by side as a
+  close call, and it writes a *Check:* line for any letter whose peak doesn't
+  show the expected splitting. The web page also lets you compare any two
+  letters on any peak. The four clues are the standard ones for reading a ¹H spectrum:
   the number of signals (one per set of chemically different protons), the
   chemical shift, the integral (proportional to the number of protons) and the
   splitting (n+1 lines for n neighbouring protons); see D. L. Pavia,
