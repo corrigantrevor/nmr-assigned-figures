@@ -63,23 +63,26 @@ def _from_files(files, size):
         raise ValueError("this is not a 1D spectrum")
     si = data.shape[-1]
     ppm = p["OFFSET"] - np.arange(si) * (p["SW_p"] / p["SF"]) / si
-    return ppm, data, solvent, label
+    return ppm, data, solvent, label, float(p["SF"])
 
 
-def read(zip_bytes_or_path):
-    """From a zip. Returns ppm, intensity, solvent recorded in acqus (or None), label."""
+def read(zip_bytes_or_path, with_mhz=False):
+    """From a zip. Returns ppm, intensity, solvent recorded in acqus (or None), label, and with
+    with_mhz=True also the spectrometer frequency in MHz."""
     with zipfile.ZipFile(zip_bytes_or_path) as zf:
         infos = {_norm(i.filename): i for i in zf.infolist() if not i.is_dir()}
         files = {n: (lambda i=i: zf.read(i)) for n, i in infos.items()}
-        return _from_files(files, {n: i.file_size for n, i in infos.items()})
+        out = _from_files(files, {n: i.file_size for n, i in infos.items()})
+    return out if with_mhz else out[:4]
 
 
-def read_folder(uploaded):
+def read_folder(uploaded, with_mhz=False):
     """From the files of an uploaded folder: a list of objects with .name (the path
-    inside the folder, as the browser sends it) and .getvalue()."""
+    inside the folder, as the browser sends it) and .getvalue(). Returns what read() does."""
     by = {_norm(f.name): f for f in uploaded}
     if not any("/" in n for n in by):
         raise ValueError("the files arrived without their folder names, which can happen when a folder "
                          "is dragged in; click Browse files and choose the folder instead")
     files = {n: (lambda f=f: f.getvalue()) for n, f in by.items()}
-    return _from_files(files, {n: getattr(f, "size", None) or len(f.getvalue()) for n, f in by.items()})
+    out = _from_files(files, {n: getattr(f, "size", None) or len(f.getvalue()) for n, f in by.items()})
+    return out if with_mhz else out[:4]

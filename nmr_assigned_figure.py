@@ -12,8 +12,10 @@ NMR solvent. It then
      CSV) and letters them
      a, b, c ... from high to low ppm,
   3. picks and integrates the peaks,
-  4. proposes which letter belongs on which peak (by estimated shift and by
-     number of protons), shows the proposal, and asks you to accept or correct it,
+  4. proposes which letter belongs on which peak (by estimated shift, by
+     number of protons and, as a cross-check, by splitting pattern), shows the
+     proposal with a score for each of the four textbook clues, and asks you to
+     accept or correct it,
   5. draws the finished figure (7.2 in wide, 400 dpi).
 
 Your answers are saved next to the CSV, so the next run can reuse them.
@@ -57,6 +59,8 @@ CONFIG = dict(
     xlim=None,                                      # e.g. (6.5, 1.0); None = automatic
     min_peak=0.02,                                  # ignore peaks smaller than this fraction of the largest
     label_exchangeable=False,                       # True to letter OH / NH protons too
+    mhz=500,                                        # spectrometer frequency (MHz), to give J in Hz
+    splitting=True,                                 # also use the splitting (n+1) pattern as a check
     shifts="nmrdb",                                 # where the shift estimates come from:
                                                     #   "nmrdb"  free nmrdb.org predictor (default; needs
                                                     #            internet the first time, then saved)
@@ -596,14 +600,236 @@ def predicted_shifts(mol, cfg):
 
 
 # ----------------------------------------------------------------------------
+# splitting (the n+1 rule): read each peak's pattern, predict each letter's
+# ----------------------------------------------------------------------------
+NAMES = {1: "s", 2: "d", 3: "t", 4: "q", 5: "quint", 6: "sext", 7: "sept"}
+COUPLES = {  # in which solvents OH / NH protons still split their neighbours (elsewhere they exchange)
+    "O": ("DMSO",), "N": ("DMSO", "CDCl3"), "S": ("DMSO", "CDCl3"),
+}
+
+
+def _lines(x, y, p, mhz):
+    """The resolved lines of one multiplet: [(position in Hz from its centre, height / tallest)]."""
+    m = (x >= p["lo"]) & (x <= p["hi"])
+    xs, ys = x[m], y[m]
+    if len(xs) < 5:
+        return []
+    order = np.argsort(xs)
+    xs, ys = xs[order], ys[order]
+    step_hz = abs(np.median(np.diff(xs))) * mhz
+    ys = gaussian_filter1d(ys, max(0.25 / step_hz, 0.5))     # ~0.25 Hz: removes noise, keeps 1 Hz lines
+    top = ys.max()
+    if top <= 0:
+        return []
+    k, _ = signal_peaks(ys, height=0.05 * top, prominence=0.02 * top, distance=max(1, int(0.6 / step_hz)))
+    if not len(k):
+        return []
+    hz = (xs[k] - p["centre"]) * mhz
+    h = ys[k] / top
+    # keep the main cluster: a line more than 20 Hz from the rest (beyond any usual J) belongs to
+    # something else in the same stretch, e.g. a small impurity next to a CH3 singlet
+    keep = np.ones(len(hz), bool)
+    main = int(np.argmax(h))
+    lo_i = hi_i = main
+    while lo_i > 0 and hz[lo_i] - hz[lo_i - 1] < 20:
+        lo_i -= 1
+    while hi_i < len(hz) - 1 and hz[hi_i + 1] - hz[hi_i] < 20:
+        hi_i += 1
+    keep[:lo_i] = keep[hi_i + 1:] = False
+    return [(float(a), float(b)) for a, b in zip(hz[keep], h[keep])]
+
+
+def _close(a, b, tol=0.25, abs_hz=1.0):
+    return abs(a - b) <= max(tol * max(a, b), abs_hz)
+
+
+def classify(lines):
+    """Name a multiplet from its lines: s, d, t, q, quint, sext, sept, dd, dt, td, ddd or m,
+    with the coupling constants (Hz) that a first-order pattern shows."""
+    n = len(lines)
+    if n == 0:
+        return dict(pattern="?", lines=0, J=[])
+    pos = sorted(a for a, _ in lines)
+    h = [b for _, b in sorted(lines)]
+    gaps = list(np.diff(pos))
+    if n == 1:
+        return dict(pattern="s", lines=1, J=[])
+    equal = all(_close(g, np.mean(gaps)) for g in gaps)
+    mid = h[(n - 1) // 2] if n % 2 else max(h[n // 2 - 1], h[n // 2])
+    if equal and n <= 7 and (n <= 2 or mid >= 1.15 * min(h[0], h[-1])):
+        return dict(pattern=NAMES[n], lines=n, J=[round(float(np.mean(gaps)), 1)])
+    if n == 4 and _close(gaps[0], gaps[2]):
+        return dict(pattern="dd", lines=4, J=[round(float(gaps[0] + gaps[1]), 1), round(float(gaps[0]), 1)])
+    if n == 6 and _close(gaps[0], gaps[1]) and _close(gaps[3], gaps[4]) and _close(gaps[0], gaps[3]):
+        small = float(np.mean([gaps[0], gaps[1], gaps[3], gaps[4]]))
+        big = round(float(gaps[2] + 2 * small), 1)
+        if big > 2 * small:
+            return dict(pattern="dt", lines=6, J=[big, round(small, 1)])
+    if n == 6 and _close(gaps[0], gaps[2]) and _close(gaps[2], gaps[4]) and _close(gaps[1], gaps[3]):
+        return dict(pattern="td", lines=6, J=[round(float(gaps[0] + gaps[1]), 1), round(float(np.mean(gaps[::2])), 1)])
+    if n == 8 and all(_close(gaps[i], gaps[6 - i]) for i in range(3)):
+        j3 = float(gaps[0])
+        j2 = float(pos[2] - pos[0])
+        j1 = float(pos[4] - pos[0])
+        return dict(pattern="ddd", lines=8, J=sorted([round(j1, 1), round(j2, 1), round(j3, 1)], reverse=True))
+    return dict(pattern="m", lines=n, J=[])
+
+
+def peak_multiplets(x, y, peaks, mhz=500):
+    """Add p['mult'] (pattern, number of lines, J in Hz) to every sample peak."""
+    for p in peaks:
+        if p["solvent"]:
+            continue
+        p["mult"] = classify(_lines(x, y, p, mhz))
+    return peaks
+
+
+def _stereocentres(mol):
+    try:
+        return {i for i, _ in Chem.FindMolChiralCenters(mol, includeUnassigned=True, useLegacyImplementation=False)}
+    except TypeError:
+        return {i for i, _ in Chem.FindMolChiralCenters(mol, includeUnassigned=True)}
+
+
+def _name(groups):
+    """First-order name for coupling to these sets of neighbour protons (sizes of the sets)."""
+    g = sorted(groups)
+    if not g:
+        return "s"
+    if len(g) == 1:
+        return NAMES.get(g[0] + 1, "m")
+    two = {(1, 1): "dd", (1, 2): "dt", (1, 3): "dq", (2, 2): "tt", (2, 3): "tq"}
+    if tuple(g) in two:
+        return two[tuple(g)]
+    if g == [1, 1, 1]:
+        return "ddd"
+    return "m"
+
+
+def expected_splitting(mol, envs, solvent):
+    """Add e['split'] to every letter: the neighbouring protons that split it (three bonds away,
+    H-C-C-H, by the n+1 rule) and the range of lines that can show.
+
+    lo  = lines if every coupling is the same size (the n+1 rule: n neighbours, n+1 lines)
+    hi  = lines if every set of neighbours couples differently (first order, all resolved)
+    Small couplings (geminal =CH2, through the double bond to a CH3, four bonds) can broaden a
+    line or split it a little, so they raise hi only. Protons on O, N or S count only in solvents
+    where they don't exchange (OH in DMSO; NH in DMSO or CDCl3)."""
+    ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False))
+    stereo = _stereocentres(mol)
+
+    def near_stereo(a, d=3):
+        dm = Chem.GetDistanceMatrix(mol)
+        return any(dm[a.GetIdx()][s] <= d for s in stereo if s != a.GetIdx()) or \
+            (a.GetIdx() in stereo)
+
+    def diastereotopic(at):
+        return at.GetSymbol() == "C" and at.GetTotalNumHs() == 2 and not _alkene(at) and \
+            not at.GetIsAromatic() and bool(stereo) and near_stereo(at)
+
+    for e in envs:
+        a = mol.GetAtomWithIdx(e["atoms"][0])
+        groups, small, notes, neigh_letters = {}, 0, [], set()
+        for nb in a.GetNeighbors():
+            nH = nb.GetTotalNumHs()
+            if not nH:
+                # 4-bond couplings through a double bond (allylic, e.g. CH3-C=CH2) are small
+                if _alkene(a) or _alkene(nb):
+                    small += any(n2.GetTotalNumHs() for n2 in nb.GetNeighbors()
+                                 if n2.GetIdx() != a.GetIdx() and n2.GetSymbol() == "C")
+                continue
+            if nb.GetSymbol() in COUPLES and solvent not in COUPLES[nb.GetSymbol()]:
+                notes.append(f"{nb.GetSymbol()}H exchanges in {solvent}")
+                continue
+            if ranks[nb.GetIdx()] == ranks[a.GetIdx()]:
+                continue                     # equivalent protons don't split each other
+            key = ranks[nb.GetIdx()]
+            if diastereotopic(nb) or (_alkene(nb) and nH == 2):   # the two H of such a CH2 differ
+                groups.setdefault((key, 0), 0)
+                groups[(key, 0)] += 1
+                groups.setdefault((key, 1), 0)
+                groups[(key, 1)] += 1
+            else:
+                groups[(key, 0)] = groups.get((key, 0), 0) + nH
+        # a terminal =CH2: its two protons couple with each other only a little (geminal, ~0-2 Hz)
+        if e.get("nsub") == 2:
+            small += 1
+        n_total = sum(groups.values())
+        # for the n+1 count, a diastereotopic CH2 neighbour counts as its two protons
+        by_atom = {}
+        for (key, _), v in groups.items():
+            by_atom[key] = by_atom.get(key, 0) + v
+        lo = n_total + 1
+        hi = int(np.prod([v + 1 for v in groups.values()])) * 2 ** small
+        self_dia = diastereotopic(a) and e.get("ch2")
+        e["split"] = dict(n=n_total, lo=lo, hi=hi, groups=sorted(by_atom.values(), reverse=True),
+                          small=small, diastereotopic=bool(self_dia), notes=sorted(set(notes)),
+                          ideal=NAMES.get(n_total + 1, "m"), first_order=_name(list(by_atom.values())))
+    return envs
+
+
+def splitting_fit(e, p, half=False):
+    """How well peak p's lines fit letter e's expected splitting: 1 = fits, 0 = clearly not.
+    None when it can't be judged (no pattern read, or not a first-order case)."""
+    s, m = e.get("split"), p.get("mult")
+    if not s or not m or not m["lines"]:
+        return None
+    lo, hi = s["lo"], s["hi"]
+    if s["diastereotopic"]:
+        if half:            # one proton of the CH2 on its own peak: it also couples to its partner
+            lo, hi = lo + 1, hi * 2
+        else:               # both protons in one peak: two overlapping multiplets
+            hi = hi * 4
+    n = m["lines"]
+    if lo <= n <= hi:
+        return 1.0
+    if n < lo:              # fewer lines than expected: may be unresolved (broad lines, small J)
+        return max(0.0, 1 - 0.3 * (lo - n))
+    return max(0.0, 1 - 0.5 * (n - hi))     # more lines than possible: a strong sign of a mismatch
+
+
+def describe_expected(e):
+    """e.g. 't (2 neighbour H)', or 'quint (4 neighbour H), or tt if the sets differ'."""
+    s = e.get("split")
+    if not s:
+        return ""
+    n = s["n"]
+    if not n:
+        txt = "s (no neighbour H)"
+    else:
+        txt = f"{s['ideal']} ({n} neighbour H)"
+        if len(s["groups"]) > 1 and s["first_order"] != s["ideal"]:
+            txt += f", or {s['first_order']} if the sets differ"
+    if s["diastereotopic"]:
+        txt += "; its two H may differ"
+    return txt
+
+
+def describe_observed(p):
+    m = p.get("mult")
+    if not m:
+        return ""
+    if m["pattern"] == "?":
+        return "not read"
+    j = f", J {' and '.join(f'{v:g}' for v in m['J'])} Hz" if m["J"] else ""
+    if m["pattern"] == "m":
+        return f"m ({m['lines']} lines)"
+    return f"{m['pattern']}{j}"
+
+
+# ----------------------------------------------------------------------------
 # proposal: match letters to peaks
 # ----------------------------------------------------------------------------
-def propose(envs, peaks):
+def propose(envs, peaks, split_weight=1.0):
     """Choose a peak (or two neighbouring peaks, for a CH2) for each letter.
 
     Scores each pairing by how far the peak is from the estimated shift and how
     far its integral is from the letter's proton count, rewards accounting for
     the large peaks, and solves for the best overall set with no peak used twice.
+    Where the peaks' splitting patterns have been read (peak_multiplets) and the
+    letters' expected splitting worked out (expected_splitting), a pattern that
+    doesn't fit adds up to split_weight to the cost, enough to settle a close call
+    but not to overrule a clear shift and integral match. split_weight=0 turns it off.
     """
     cand = [p for p in peaks if not p["solvent"]]
     if not cand or not envs:
@@ -633,6 +859,11 @@ def propose(envs, peaks):
                 H = a / scale
                 cost = abs(e["est"] - ctr) / 0.4 + abs(np.log(H / e["nH"])) / np.log(2) \
                     + (0.65 if len(o) == 2 else 0.0) - 4.0 - 1.0 * min(H, 2 * e["nH"])
+                if split_weight:     # the splitting pattern, as a tie-breaker
+                    fits = [splitting_fit(e, cand[k], half=len(o) == 2) for k in o]
+                    fits = [f for f in fits if f is not None]
+                    if fits:
+                        cost += split_weight * (1 - float(np.mean(fits)))
                 rows.append((i, o))
                 costs.append(cost)
         try:
@@ -666,25 +897,277 @@ def propose(envs, peaks):
     return assign, scale
 
 
+# ----------------------------------------------------------------------------
+# scores: how well each letter fits its peak, by the four textbook clues
+# ----------------------------------------------------------------------------
+RULES = ("Signals", "Shift", "Integral", "Splitting")
+SHIFT_SD = 0.25        # ppm: a shift this far from the estimate scores 61, twice as far 14
+INTEGRAL_SD = 0.35     # in log2 units: 1.3 H for a 1 H letter scores 72, 1.5 H scores 25
+CLOSE = 10             # points: a swap that changes the average score by less than this is a close call
+
+
+def _group(ps):
+    a = sum(p["area"] for p in ps)
+    return a, sum(p["centre"] * p["area"] for p in ps) / a
+
+
+def letter_scores(e, ps, scale, nH_on_peak=None, shared=False):
+    """Scores (0-100) for letter e on peaks ps, one per clue, with the numbers behind them.
+
+    Signals:   1 if the letter has its peak to itself (two peaks allowed for a CH2 whose
+               protons differ), 0.6 if it shares the peak with another letter, 0 if it has none.
+    Shift:     closeness of the peak to the estimated shift.
+    Integral:  closeness of the integral to the protons on the peak.
+    Splitting: whether the number of lines fits the n+1 pattern (see splitting_fit);
+               not scored for a shared peak, where two patterns overlap."""
+    if not ps:
+        return dict(scores=dict(Signals=0, Shift=None, Integral=None, Splitting=None), overall=0,
+                    detail=dict(Signals="no peak", Shift="", Integral="", Splitting=describe_expected(e)))
+    a, ctr = _group(ps)
+    H = a / scale
+    want = nH_on_peak or e["nH"]
+    d = ctr - e["est"]
+    sc = dict(Signals=1.0 if not shared and (len(ps) == 1 or e.get("ch2")) else 0.6 if shared else 0.3,
+              Shift=float(np.exp(-0.5 * (d / SHIFT_SD) ** 2)),
+              Integral=float(np.exp(-0.5 * (np.log2(max(H, 1e-6) / want) / INTEGRAL_SD) ** 2)),
+              Splitting=None)
+    if not shared:
+        fits = [splitting_fit(e, p, half=len(ps) == 2) for p in ps]
+        fits = [f for f in fits if f is not None]
+        sc["Splitting"] = float(np.mean(fits)) if fits else None
+    obs = "; ".join(describe_observed(p) for p in ps)
+    det = dict(Signals=("shares the peak" if shared else "own peak" if len(ps) == 1 else "two peaks"),
+               Shift=f"{ctr:.2f} vs est. {e['est']:.2f} ppm ({d:+.2f})",
+               Integral=f"{H:.2f} H vs {want:g} H" + (" on the peak" if shared else ""),
+               Splitting=("not checked: two letters share the peak" if shared else
+                          f"{obs} vs expected {describe_expected(e)}"))
+    have = [v for v in sc.values() if v is not None]
+    return dict(scores={k: None if v is None else round(100 * v) for k, v in sc.items()},
+                overall=round(100 * float(np.mean(have))), detail=det)
+
+
+def score_rows(envs, peaks, assign, scale):
+    """One row per letter for the current assignment."""
+    by_n = {p["n"]: p for p in peaks}
+    on_peak = {}
+    for L, ns in assign.items():
+        for n in ns:
+            on_peak.setdefault(n, []).append(L)
+    nH = {e["letter"]: e["nH"] for e in envs}
+    rows = []
+    for e in envs:
+        ns = [n for n in assign.get(e["letter"], []) if n in by_n]
+        ps = [by_n[n] for n in ns]
+        shared = any(len(on_peak[n]) > 1 for n in ns)
+        tot = sum(nH[L] for L in on_peak[ns[0]]) if shared and len(ns) == 1 else None
+        r = letter_scores(e, ps, scale, nH_on_peak=tot, shared=shared)
+        rows.append(dict(letter=e["letter"], what=e["what"], peaks=ns, rival=None, lead=None, **r))
+    for L, c in rivals(envs, peaks, assign, scale).items():
+        row = next(r for r in rows if r["letter"] == L)
+        row.update(rival=c["rival"], lead=c["lead"])
+    return rows
+
+
+def signal_count(envs, peaks, assign):
+    """The first clue for the spectrum as a whole: how many signals the structure predicts,
+    how many sample peaks there are, and which peaks carry no letter."""
+    sample = [p for p in peaks if not p["solvent"]]
+    used = {n for ns in assign.values() for n in ns}
+    return dict(expected=len(envs), found=len(sample), unlettered=[p["n"] for p in sample if p["n"] not in used])
+
+
+def rivals(envs, peaks, assign, scale):
+    """For each letter that has a peak to itself: the letter that competes most closely for that
+    peak, and by how many points the current choice leads. The lead is the change in the two
+    letters' average score if they swapped peaks (or, for a rival with no peak, if the rival
+    took this one); a negative lead means the swap scores higher."""
+    by_n = {p["n"]: p for p in peaks}
+    counts = {}
+    for ns in assign.values():
+        for n in ns:
+            counts[n] = counts.get(n, 0) + 1
+    one = {L: ns[0] for L, ns in assign.items() if len(ns) == 1 and ns[0] in by_n and counts[ns[0]] == 1}
+    E = {e["letter"]: e for e in envs}
+    best = {}
+    for L, n in one.items():
+        now_L = letter_scores(E[L], [by_n[n]], scale)
+        for M, e in E.items():
+            if M == L:
+                continue
+            m = one.get(M)
+            if M in assign and m is None:
+                continue                         # M sits on a shared or split peak; not a simple swap
+            alt_M = letter_scores(e, [by_n[n]], scale)
+            now_M = letter_scores(e, [by_n[m]], scale)["overall"] if m else 0
+            alt_L = letter_scores(E[L], [by_n[m]], scale)["overall"] if m else 0
+            lead = ((now_L["overall"] + now_M) - (alt_M["overall"] + alt_L)) / 2
+            if L not in best or lead < best[L]["lead"]:
+                best[L] = dict(peak=n, letter=L, rival=M, rival_peak=m, lead=round(lead, 1),
+                               mine=now_L, theirs=alt_M)
+    return best
+
+
+def close_calls(envs, peaks, assign, scale, margin=CLOSE):
+    """Pairs of letters that compete closely: swapping them changes the average score by less
+    than `margin` points. Each entry has both letters' scores on the peak in question."""
+    out, seen = [], set()
+    for c in sorted(rivals(envs, peaks, assign, scale).values(), key=lambda c: c["lead"]):
+        pair = frozenset((c["letter"], c["rival"]))
+        if c["lead"] < margin and pair not in seen:
+            seen.add(pair)
+            out.append(c)
+    return out
+
+
+def lead_text(c):
+    """'c leads e by 6 points', or 'swapping a and b would score 20 points higher'."""
+    if c["lead"] >= 0:
+        return f"{c['letter']} leads {c['rival']} by {c['lead']:g} points"
+    return f"swapping {c['letter']} and {c['rival']} would score {-c['lead']:g} points higher"
+
+
+def compare(envs, peaks, scale, letters, n):
+    """Side by side scores of two (or more) letters on peak n, for any pair the user picks."""
+    by_n = {p["n"]: p for p in peaks}
+    E = {e["letter"]: e for e in envs}
+    return {L: letter_scores(E[L], [by_n[n]], scale) for L in letters}
+
+
+def splitting_flags(rows):
+    """Plain sentences for letters whose peak doesn't show the expected splitting."""
+    out = []
+    for r in rows:
+        s = r["scores"]["Splitting"]
+        if s is not None and s <= 50:
+            peaks = ", ".join(f"#{n}" for n in r["peaks"])
+            out.append(f"Letter {r['letter']} ({r['what']}) on peak {peaks}: expected "
+                       f"{r['detail']['Splitting'].split(' vs expected ')[-1]}, but the peak shows "
+                       f"{r['detail']['Splitting'].split(' vs expected ')[0]}.")
+    return out
+
+
+def draw_score_chart(rows, calls, out, info=None):
+    """The score chart: a bar per clue for each letter, and the close calls side by side."""
+    cols = list(RULES) + ["Overall"]
+    nrow, ncall = len(rows), len(calls)
+    H = 0.55 + 0.32 * nrow + (0.6 + 1.0 * ncall if ncall else 0) + (0.25 if info else 0)
+    plt.rcParams.update({"font.size": 8})
+    fig = plt.figure(figsize=(7.2, H))
+    top = H - 0.15
+    if info:
+        fig.text(0.02, (top - 0.05) / H, info, ha="left", va="top", fontsize=8, color="0.25")
+        top -= 0.25
+    x0, cw, bw = 1.2, 0.98, 0.72           # inches: first bar column, column width, bar width
+    fig.text(0.02, (top - 0.15) / H, "Letter", fontsize=8, fontweight="bold", va="center")
+    for j, c in enumerate(cols + ["Closest rival (points)"]):
+        fig.text((x0 + j * cw) / 7.2, (top - 0.15) / H, c, fontsize=8, fontweight="bold", va="center")
+    y = top - 0.47
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, 7.2)
+    ax.set_ylim(0, H)
+    ax.axis("off")
+    for r in rows:
+        ax.text(0.02 * 7.2, y, f"{r['letter']}", color=BLUE, fontweight="bold", fontsize=10, va="center")
+        ax.text(0.3, y, r["what"].replace("CH2 (one of =CH2)", "=CH2, 1 of 2 H")[:16], fontsize=7,
+                color="0.35", va="center")
+        if r.get("rival"):
+            gap = f"{r['lead']:g} behind" if r["lead"] >= 0 else f"{-r['lead']:g} ahead"
+            ax.text(x0 + len(cols) * cw + 0.05, y, f"{r['rival']}, {gap}", fontsize=7,
+                    color="0.25", va="center")
+        vals = [r["scores"][k] for k in RULES] + [r["overall"]]
+        for j, v in enumerate(vals):
+            bx = x0 + j * cw
+            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw, 0.18, color="0.92", lw=0))
+            if v is None:
+                ax.text(bx + 0.04, y, "n/a", fontsize=7, color="0.45", va="center")
+                continue
+            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw * v / 100, 0.18,
+                                       color=BLUE if j < len(RULES) else "0.15", lw=0))
+            ax.text(bx + bw + 0.03, y, f"{v}", fontsize=7, color="0.1", va="center")
+        y -= 0.32
+    if calls:
+        y -= 0.15
+        ax.text(0.02 * 7.2, y, "Close calls: the letter on the peak (blue) against its rival (amber); "
+                f"shown when the lead is under {CLOSE} points or the rival fits better",
+                fontsize=8, fontweight="bold", va="center")
+        y -= 0.3
+        for c in calls:
+            head = (f"{c['letter']} leads {c['rival']}\nby {c['lead']:g}" if c["lead"] >= 0 else
+                    f"{c['rival']} beats {c['letter']}\nby {-c['lead']:g}")
+            ax.text(0.02 * 7.2, y - 0.2, f"Peak #{c['peak']}:\n{head}", fontsize=7, va="center")
+            for j, k in enumerate(list(RULES) + ["Overall"]):
+                bx = x0 + j * cw
+                for i, (who, col) in enumerate(((c["mine"], BLUE), (c["theirs"], "#B8641A"))):
+                    v = who["overall"] if k == "Overall" else who["scores"][k]
+                    yy = y - 0.08 - 0.24 * i
+                    ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw, 0.16, color="0.92", lw=0))
+                    lab = c["letter"] if i == 0 else c["rival"]
+                    if j == 0:
+                        ax.text(bx - 0.06, yy, lab, fontsize=7, color=col, fontweight="bold",
+                                va="center", ha="right")
+                    if v is None:
+                        ax.text(bx + 0.04, yy, "n/a", fontsize=6.5, color="0.45", va="center")
+                    else:
+                        ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw * v / 100, 0.16, color=col, lw=0))
+                        ax.text(bx + bw + 0.03, yy, f"{v}", fontsize=6.5, color="0.1", va="center")
+            y -= 0.9
+    fig.savefig(out, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
 def show_table(envs, peaks, assign, labels, scale):
     by_peak = {}
     for L, ns in assign.items():
         for n in ns:
             by_peak.setdefault(n, []).append(L)
+    split = any(e.get("split") for e in envs)
     print("\nProton environments")
-    print("  letter  protons                 nH   est. ppm  ->  peak")
+    print("  letter  protons                 nH   est. ppm  ->  peak" + ("     expected splitting" if split else ""))
     for e in envs:
         ns = assign.get(e["letter"], [])
+        where = ', '.join(f'#{n}' for n in ns) if ns else '(none)'
         print(f"  {e['letter']:<6}  {e['what']:<22} {e['nH']:>3}   {e['est']:>6.2f}   ->  "
-              f"{', '.join(f'#{n}' for n in ns) if ns else '(none)'}")
+              f"{where:<8}" + (f" {describe_expected(e)}" if split else "").rstrip())
     print("\nPeaks")
-    print("  peak   ppm    range          H (from integral)   label")
+    print("  peak   ppm    range          H (from integral)   label" + ("     splitting" if split else ""))
     for p in peaks:
         lab = ", ".join(by_peak.get(p["n"], [])) or labels.get(p["n"], "")
         if p["solvent"]:
             lab = f"{p['solvent']} (solvent)".replace("$", "").replace("_", "")
         H = "" if p["solvent"] else f"{p['area'] / scale:6.2f}"
-        print(f"  #{p['n']:<4} {p['centre']:5.2f}   {p['hi']:5.2f}-{p['lo']:<5.2f}   {H:>10}          {lab}")
+        line = f"  #{p['n']:<4} {p['centre']:5.2f}   {p['hi']:5.2f}-{p['lo']:<5.2f}   {H:>10}          {lab}"
+        if split and p.get("mult"):
+            line = f"{line:<66} {describe_observed(p)}"
+        print(line.rstrip())
+
+
+def show_scores(envs, peaks, assign, scale):
+    """Print the score for each clue, the close calls and any splitting that doesn't fit."""
+    rows = score_rows(envs, peaks, assign, scale)
+    sig = signal_count(envs, peaks, assign)
+    print(f"\nScores (0-100)   signals: {sig['expected']} expected from the structure, "
+          f"{sig['found']} sample peaks found" +
+          (f", {', '.join(f'#{n}' for n in sig['unlettered'])} without a letter" if sig["unlettered"] else ""))
+    print("  letter  signals  shift  integral  splitting  overall   closest rival")
+    fmt = lambda v: "  n/a" if v is None else f"{v:5d}"
+    for r in rows:
+        sc = r["scores"]
+        print(f"  {r['letter']:<6}  {fmt(sc['Signals']):>7}  {fmt(sc['Shift']):>5}  {fmt(sc['Integral']):>8}  "
+              f"{fmt(sc['Splitting']):>9}  {r['overall']:>7}   " +
+              (f"{r['rival']}, " + (f"{r['lead']:g} points behind" if r["lead"] >= 0 else
+               f"{-r['lead']:g} points ahead") if r["rival"] else "").rstrip())
+    calls = close_calls(envs, peaks, assign, scale)
+    for c in calls:
+        a, b = c["mine"], c["theirs"]
+        print(f"\n  Close call on peak #{c['peak']}: {lead_text(c)}")
+        for k in RULES:
+            va, vb = a["scores"][k], b["scores"][k]
+            print(f"    {k:<9}  {c['letter']}: {fmt(va)}   {c['rival']}: {fmt(vb)}   "
+                  f"({a['detail'][k]}  |  {b['detail'][k]})")
+    for f in splitting_flags(rows):
+        print(f"\n  Check: {f}")
+    return rows, calls
 
 
 # ----------------------------------------------------------------------------
@@ -916,6 +1399,9 @@ def run(cfg=None):
     print(f"Shift estimates from: {source}.")
     envs = environments(mol, cfg.get("label_exchangeable", False), predicted)
     peaks = find_peaks(x, y, cfg["solvent"], cfg.get("min_peak", 0.02))
+    if cfg.get("splitting", True):
+        peak_multiplets(x, y, peaks, cfg.get("mhz") or 500)
+        expected_splitting(mol, envs, cfg["solvent"])
     assign, scale = propose(envs, peaks)
     labels, legend = {}, {}
 
@@ -932,6 +1418,8 @@ def run(cfg=None):
     stem = Path(cfg["out"]).with_suffix("")
     while True:
         show_table(envs, peaks, assign, labels, scale)
+        rows, calls = show_scores(envs, peaks, assign, scale)
+        draw_score_chart(rows, calls, f"{stem}_scores.png")
         prop = draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend,
                            f"{stem}_proposal.png", show_numbers=True)
         _show(prop)
