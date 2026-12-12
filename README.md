@@ -325,12 +325,17 @@ read as its separate protons.
   drawn as `<out>_scores.png`; on the web page as a chart): *Signals* (does the
   letter have its own peak; the total number of environments against the
   number of sample peaks is given above the table), *Shift*, *Integral* and
-  *Splitting*, each from 0 to 100, with an overall score and each letter's
+  *Splitting*, each from 0 to 100 (100 is a perfect fit, lower is worse), with an overall score and each letter's
   closest rival for its peak. Where two letters could swap peaks and lose less
   than 10 points on average, the script shows them side by side as a close
   call, and it writes a *Check:* line for any letter whose peak doesn't show
   the expected splitting. The web page also lets you compare any two letters on
-  any peak.
+  any peak. The four clues are the standard ones for reading a ¹H spectrum:
+  the number of signals (one per set of chemically different protons), the
+  chemical shift, the integral (proportional to the number of protons) and the
+  splitting (n+1 lines for n neighbouring protons); see D. L. Pavia,
+  G. M. Lampman, G. S. Kriz and J. R. Vyvyan, *Introduction to Spectroscopy*,
+  5th ed., Cengage Learning, Stamford, CT, 2015, chapters 5 and 7.
 
 Always check the proposal. It works best for small, clean monomers. The
 splitting check reads first-order patterns; second-order (roofed or
