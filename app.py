@@ -403,12 +403,13 @@ with left:
     st.image(prev, width="stretch")
 
 # ----------------------------------------------------------------------------
-# scores: the four textbook clues for each letter
+# checks: the number of signals for the whole spectrum, then the other three clues per letter
 # ----------------------------------------------------------------------------
 st.divider()
-st.subheader("Scores: how well each letter fits its peak")
+st.subheader("Checks: the four textbook clues")
 st.markdown(
-    "A ¹H spectrum is read with four clues, and each gets its own score below:\n"
+    "A ¹H spectrum is read with four clues. The number of signals is checked for the whole spectrum, "
+    "and the other three are scored for each letter:\n"
     "- **Signals:** each set of chemically different protons gives its own peak, so the count of peaks "
     "should match the count of proton environments in the structure.\n"
     "- **Shift:** where a peak sits (ppm) shows the protons' surroundings; nearby electronegative atoms, "
@@ -420,15 +421,22 @@ st.markdown(
     "5th ed.; Cengage Learning: Stamford, CT, 2015; Chapters 5 and 7.")
 rows = core.score_rows(envs, peaks, assign, scale)
 sig = core.signal_count(envs, peaks, assign)
-st.caption(f"**Signals:** the structure has {sig['expected']} proton environment"
-           f"{'s' if sig['expected'] != 1 else ''} to letter, and the spectrum has {sig['found']} sample "
-           f"peak{'s' if sig['found'] != 1 else ''}" +
-           (f"; {', '.join(f'#{n}' for n in sig['unlettered'])} carr{'y' if len(sig['unlettered']) > 1 else 'ies'} "
-            "no letter (an impurity, or a letter that spans two peaks?)" if sig["unlettered"] else "") +
-           ". Each score runs from 0 to 100: 100 is a perfect fit, and the lower the score, the worse the "
+sig_notes = core.signal_notes(sig, envs)
+st.markdown("**Signals (whole spectrum)**")
+m1, m2, m3 = st.columns(3)
+m1.metric("Proton environments in the structure", sig["expected"])
+m2.metric("Sample peaks in the spectrum", sig["found"],
+          help="Solvent peaks are left out.")
+m3.metric("Environments with a peak to themselves", f"{sig['own_peak']} of {sig['expected']}")
+if len(sig_notes) == 1:
+    st.success("Every environment has its own peak, and every sample peak has a letter.")
+else:
+    st.warning("\n".join(f"- {n}" for n in sig_notes[1:]))
+st.markdown("**Scores for each letter**")
+st.caption("Each score runs from 0 to 100: 100 is a perfect fit, and the lower the score, the worse the "
            "fit. **Shift** is how close the peak is to the estimate, "
-           "**Integral** how close its integral is to the letter's protons, **Splitting** whether its number "
-           "of lines fits the n+1 rule, and **Signals** whether the letter has its own peak. "
+           "**Integral** how close its integral is to the letter's protons, and **Splitting** whether its "
+           "number of lines fits the n+1 rule. **Overall** is the average of the three. "
            "**Closest rival** is the letter that would fit that peak next best, and how many points the "
            "current letter is ahead of it or behind it.")
 SCORE_BLUE = "#1F4E9C"               # the score chart's blue: higher is better, so no red
@@ -481,7 +489,7 @@ with st.expander("Compare any two letters on one peak"):
     side_by_side(core.compare(envs, peaks, scale, list(dict.fromkeys([l1, l2])), cmp_n), cmp_n)
 with DRAW_LOCK:
     chart_png = core.draw_score_chart(rows, calls, str(wd / "scores.png"),
-                                      info=f"{sig['expected']} environments expected, {sig['found']} sample peaks found")
+                                      signals=sig_notes)
 
 # ----------------------------------------------------------------------------
 # step 4: the finished figure
