@@ -3,6 +3,8 @@
 Publication-ready ¹H NMR figures with lettered proton assignments, from
 spectra exported from MestReNova as NMR CSV files.
 
+**Web app:** [https://kh6chrhpgit4vd6jqpzvcf.streamlit.app/](https://kh6chrhpgit4vd6jqpzvcf.streamlit.app/)
+
 You give the script the spectrum, the structure and the solvent. It works out
 the proton environments, estimates their shifts, picks and integrates the peaks,
 **proposes which letter goes on which peak**, shows you the proposal, and lets
