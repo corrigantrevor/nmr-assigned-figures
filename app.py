@@ -407,6 +407,17 @@ with left:
 # ----------------------------------------------------------------------------
 st.divider()
 st.subheader("Scores: how well each letter fits its peak")
+st.markdown(
+    "A ¹H spectrum is read with four clues, and each gets its own score below:\n"
+    "- **Signals:** each set of chemically different protons gives its own peak, so the count of peaks "
+    "should match the count of proton environments in the structure.\n"
+    "- **Shift:** where a peak sits (ppm) shows the protons' surroundings; nearby electronegative atoms, "
+    "double bonds and rings move it downfield.\n"
+    "- **Integral:** the area under a peak is proportional to how many protons make it.\n"
+    "- **Splitting:** a peak splits into n+1 lines when n equivalent protons sit on the neighbouring "
+    "carbons (the n+1 rule).\n\n"
+    "Source: Pavia, D. L.; Lampman, G. M.; Kriz, G. S.; Vyvyan, J. R. *Introduction to Spectroscopy*, "
+    "5th ed.; Cengage Learning: Stamford, CT, 2015; Chapters 5 and 7.")
 rows = core.score_rows(envs, peaks, assign, scale)
 sig = core.signal_count(envs, peaks, assign)
 st.caption(f"**Signals:** the structure has {sig['expected']} proton environment"
@@ -414,12 +425,14 @@ st.caption(f"**Signals:** the structure has {sig['expected']} proton environment
            f"peak{'s' if sig['found'] != 1 else ''}" +
            (f"; {', '.join(f'#{n}' for n in sig['unlettered'])} carr{'y' if len(sig['unlettered']) > 1 else 'ies'} "
             "no letter (an impurity, or a letter that spans two peaks?)" if sig["unlettered"] else "") +
-           ". Each score runs from 0 to 100. **Shift** is how close the peak is to the estimate, "
+           ". Each score runs from 0 to 100: 100 is a perfect fit, and the lower the score, the worse the "
+           "fit. **Shift** is how close the peak is to the estimate, "
            "**Integral** how close its integral is to the letter's protons, **Splitting** whether its number "
            "of lines fits the n+1 rule, and **Signals** whether the letter has its own peak. "
            "**Closest rival** is the letter that would fit that peak next best, and how many points the "
            "current letter is ahead of it or behind it.")
-cfgP = {k: st.column_config.ProgressColumn(k, min_value=0, max_value=100, format="%d")
+SCORE_BLUE = "#1F4E9C"               # the score chart's blue: higher is better, so no red
+cfgP = {k: st.column_config.ProgressColumn(k, min_value=0, max_value=100, format="%d", color=SCORE_BLUE)
         for k in list(core.RULES) + ["Overall"]}
 score_df = pd.DataFrame([dict(Letter=r["letter"], Peak=", ".join(f"#{n}" for n in r["peaks"]) or "none",
                               **{k: r["scores"][k] for k in core.RULES}, Overall=r["overall"],
@@ -447,14 +460,14 @@ def side_by_side(scores, n):
             row[f"{L}: score"] = r["overall"] if k == "Overall" else r["scores"][k]
             row[f"{L}: why"] = "" if k == "Overall" else r["detail"][k]
         table.append(row)
-    cc = {c: st.column_config.ProgressColumn(c, min_value=0, max_value=100, format="%d")
+    cc = {c: st.column_config.ProgressColumn(c, min_value=0, max_value=100, format="%d", color=SCORE_BLUE)
           for c in table[0] if c.endswith(": score")}
     st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch", column_config=cc)
 
 
 if calls:
-    st.markdown(f"**Close calls** (swapping these letters changes the average score by less than "
-                f"{core.CLOSE} points; worth a second look):")
+    st.markdown(f"**Close calls** (the lead is under {core.CLOSE} points, or the rival would fit "
+                "better; worth a second look):")
     for c in calls:
         st.markdown(f"Peak #{c['peak']}: {core.lead_text(c)}")
         side_by_side({c["letter"]: c["mine"], c["rival"]: c["theirs"]}, c["peak"])
