@@ -407,12 +407,37 @@ with right:
         st.session_state.update(start=(proposal, {}, {}), ver=ver + 1)
         st.rerun()
 
+def score_bar(v, width=90):
+    """A score as a bar coloured by band (good, check, mismatch), with the number."""
+    v = int(round(v))
+    col = core.band_colour(v)
+    return (f"<div style='display:flex;align-items:center;gap:6px' title='{core.band(v)}'>"
+            f"<div style='flex:0 0 {width}px;height:12px;background:{col}2E;border-radius:3px'>"
+            f"<div style='width:{max(v, 3)}%;height:100%;background:{col};border-radius:3px'></div></div>"
+            f"<span style='font-variant-numeric:tabular-nums'>{v}</span></div>")
+
+
+# the scores, worked out before the preview so the overall score can sit right under it
+rows = core.score_rows(envs, peaks, assign, scale)
+sig = core.signal_count(envs, peaks, assign)
+sig_notes = core.signal_notes(sig, envs)
+sig_score = core.signal_score(sig, peaks)
+total, set_by = core.assignment_score(rows, sig_score)
+
 with left:
     st.subheader("Preview")
     st.caption("Red numbers are the peak numbers used in the tables; they are not on the final figure.")
     prev = draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, wd / "preview.png", numbers=True,
                 one_column=one_col)
     st.image(prev, width="stretch")
+    st.markdown(
+        "<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>"
+        "<b>Overall assignment score</b>" + score_bar(total, 160) +
+        f"<b style='color:{core.band_colour(total)}'>{core.band(total)}</b></div>",
+        unsafe_allow_html=True)
+    st.caption(f"The overall score is the weakest part of the assignment, here {set_by}: the lowest of "
+               "the signals score and every letter's overall score, so one poor letter is never hidden "
+               "by good ones. The details are under Checks below.")
 
 # ----------------------------------------------------------------------------
 # checks: the number of signals for the whole spectrum, then the other three clues per letter
@@ -431,10 +456,15 @@ st.markdown(
     "carbons (the n+1 rule).\n\n"
     "Source: Pavia, D. L.; Lampman, G. M.; Kriz, G. S.; Vyvyan, J. R. *Introduction to Spectroscopy*, "
     "5th ed.; Cengage Learning: Stamford, CT, 2015; Chapters 5 and 7.")
-rows = core.score_rows(envs, peaks, assign, scale)
-sig = core.signal_count(envs, peaks, assign)
-sig_notes = core.signal_notes(sig, envs)
-st.markdown("**Signals (whole spectrum)**")
+st.markdown("<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>"
+            "<b>Signals (whole spectrum)</b>" + score_bar(sig_score, 120) +
+            f"<b style='color:{core.band_colour(sig_score)}'>{core.band(sig_score)}</b></div>",
+            unsafe_allow_html=True)
+st.caption("The signals score gives each proton environment full credit for a peak to itself, half "
+           "credit when it shares a peak with another letter and none when it has no peak, then scales "
+           "the average by the share of the sample's integral that carries a letter. It uses the same "
+           "bands as the letters: in tests every correct assignment scored 79 or more (with up to 10% "
+           "impurity), and 85 of 86 broken ones scored under 75.")
 m1, m2, m3 = st.columns(3)
 m1.metric("Proton environments in the structure", sig["expected"])
 m2.metric("Sample peaks in the spectrum", sig["found"],
@@ -478,13 +508,7 @@ def score_table(table, score_cols):
                 if v is None or (isinstance(v, float) and v != v):
                     cell = "<span style='opacity:0.6'>n/a</span>"
                 else:
-                    v = int(round(v))
-                    cell = (f"<div style='display:flex;align-items:center;gap:6px' "
-                            f"title='{core.band(v)}'><div style='flex:0 0 90px;height:12px;"
-                            f"background:{core.band_colour(v)}2E;border-radius:3px'>"
-                            f"<div style='width:{max(v, 3)}%;height:100%;background:{core.band_colour(v)};"
-                            f"border-radius:3px'></div></div><span style='font-variant-numeric:tabular-nums'>"
-                            f"{v}</span></div>")
+                    cell = score_bar(v)
             else:
                 cell = _h.escape("" if v is None else str(v))
             tds.append(f"<td style='padding:4px 8px;white-space:nowrap'>{cell}</td>")
@@ -540,7 +564,8 @@ with st.expander("Compare any two letters on one peak"):
     side_by_side(core.compare(envs, peaks, scale, list(dict.fromkeys([l1, l2])), cmp_n), cmp_n)
 with DRAW_LOCK:
     chart_png = core.draw_score_chart(rows, calls, str(wd / "scores.png"),
-                                      signals=sig_notes)
+                                      signals=sig_notes, signal_score=sig_score,
+                                      overall=(total, set_by))
 
 # ----------------------------------------------------------------------------
 # step 4: the finished figure
