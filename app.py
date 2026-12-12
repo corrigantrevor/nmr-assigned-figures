@@ -17,9 +17,20 @@ import pandas as pd
 import streamlit as st
 from rdkit import Chem
 
+import importlib
+
 import bruker_zip
 import prospre_csv
 import nmr_assigned_figure as core
+
+# A running page keeps the helper modules it first imported, even after an update brings new
+# versions of them. Reload each once per server process, and again whenever its file changes,
+# so app.py never calls an old copy.
+for _mod in (bruker_zip, prospre_csv, core):
+    _mtime = Path(_mod.__file__).stat().st_mtime
+    if getattr(_mod, "_loaded_mtime", None) != _mtime:
+        _mod = importlib.reload(_mod)
+        _mod._loaded_mtime = _mtime
 
 st.set_page_config(page_title="Assigned 1H NMR figure", layout="wide")
 DRAW_LOCK = threading.Lock()        # the figure width is a setting shared by everyone using the page
