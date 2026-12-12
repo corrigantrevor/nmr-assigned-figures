@@ -15,7 +15,9 @@ import numpy as np
 import nmrglue as ng
 
 MAX_1R = 64 * 1024 * 1024
-SOLVENT_NAMES = {"DMSO": "DMSO", "CDCL3": "CDCl3", "MEOD": "CD3OD", "CD3OD": "CD3OD", "D2O": "D2O"}
+SOLVENT_NAMES = {"DMSO": "DMSO", "CDCL3": "CDCl3", "MEOD": "CD3OD", "CD3OD": "CD3OD", "D2O": "D2O",
+                 "ACETONE": "Acetone-d6", "CD3CN": "CD3CN", "C6D6": "C6D6", "CD2CL2": "CD2Cl2",
+                 "THF": "THF-d8", "TOL": "Toluene-d8", "TOLUENE": "Toluene-d8"}
 
 
 def _norm(name):

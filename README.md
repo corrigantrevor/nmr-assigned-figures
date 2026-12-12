@@ -165,7 +165,27 @@ and the `est. ppm` values differ a little; the assignment is the same.)
 - **Signals** check the whole spectrum (environments against peaks), and
   **Scores** rate each letter on shift, integral and splitting; see
   [How the proposal is made](#how-the-proposal-is-made-and-its-limits).
-- **Solvent and water peaks** are found and labelled in grey automatically.
+- **Solvent and water peaks** are found and labelled in grey automatically,
+  from the values in Table 1 of G. R. Fulmer *et al.*, *Organometallics* 2010,
+  **29**, 2176–2179:
+
+  | Solvent (`solvent=`) | Residual peak(s), ppm | Water, ppm | Marked as water if its top is at |
+  |---|---|---|---|
+  | `CD3OD` | 3.31 | 4.87 | 4.70–5.00 |
+  | `DMSO` (DMSO-d₆) | 2.50 | 3.33 | 3.28–3.38 |
+  | `CDCl3` | 7.26 | 1.56 | 1.50–1.62 |
+  | `D2O` | 4.79 (HDO) | – | – |
+  | `Acetone-d6` | 2.05 | 2.84 | 2.78–2.90 |
+  | `CD3CN` | 1.94 | 2.13 | 2.08–2.18 |
+  | `C6D6` | 7.16 | 0.40 | 0.34–0.46 |
+  | `CD2Cl2` | 5.32 | 1.52 | 1.46–1.58 |
+  | `THF-d8` | 3.58, 1.72 | 2.46 | 2.40–2.52 |
+  | `Toluene-d8` | 2.08, 6.97, 7.01, 7.09 | 0.43 | 0.37–0.49 |
+
+  The spectrum is first re-referenced to the first residual peak listed. Water
+  moves with temperature, the amount of water and what is dissolved, so its
+  window is wider than the residual's; if your water peak sits outside it, label
+  it yourself.
 
 ### 2. Accept or correct
 
@@ -202,7 +222,7 @@ answers): `python nmr_assigned_figure.py --yes`.
 | `csv` | MestReNova NMR CSV export | `"20240815_TC29_H_MeOD.1.fid.csv"` |
 | `structure` | SMILES, or a `.mol` file saved from MestReNova or ChemDraw | `"C=C(C)C(=O)OCC(O)CO"` |
 | `name` | Caption under the structure | `"GmMA (...)"` |
-| `solvent` | `CD3OD`, `DMSO`, `CDCl3` or `D2O` (sets the referencing and the grey solvent labels) | `"CD3OD"` |
+| `solvent` | `CD3OD`, `DMSO`, `CDCl3`, `D2O`, `Acetone-d6`, `CD3CN`, `C6D6`, `CD2Cl2`, `THF-d8` or `Toluene-d8` (sets the referencing and the grey solvent labels) | `"CD3OD"` |
 | `out` | Output file (`.png`, `.pdf` or `.svg`) | `"GmMA_1H_NMR_assigned.png"` |
 | `xlim` | Plotted ppm range, high first; `None` = fitted to the labelled peaks | `None` or `(6.5, 1.0)` |
 | `min_peak` | Ignore peaks smaller than this fraction of the largest | `0.02` |

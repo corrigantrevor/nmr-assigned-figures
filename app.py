@@ -126,7 +126,10 @@ with st.sidebar:
         spec_file = st.file_uploader("Zipped Bruker folder, or a MestReNova NMR CSV file",
                                      type=["zip", "csv", "txt", "tsv"],
                                      help="MestReNova: File ▸ Save As…, with Save as type set to NMR CSV File (*.csv *.txt).")
-    solvent = st.selectbox("NMR solvent", list(core.SOLVENTS), index=0)
+    solvent = st.selectbox("NMR solvent", list(core.SOLVENTS), index=0,
+                           format_func=lambda k: core.SOLVENTS[k]["name"],
+                           help="Sets the residual peak used to reference the spectrum and the solvent "
+                                "and water peaks marked in grey.")
     how = st.radio("Structure", ["Paste a SMILES", "Upload a .mol file"], horizontal=True)
     smiles, mol_file = "", None
     if how == "Paste a SMILES":
@@ -243,6 +246,10 @@ except Exception:
     st.stop()
 
 notes = [ref_msg]
+if ref_msg.startswith("Solvent residual not found"):
+    st.warning(f"The {core.SOLVENTS[solvent]['name']} residual peak wasn't found near "
+               f"{core.SOLVENTS[solvent]['ref']:.2f} ppm, so the spectrum keeps its own referencing and "
+               "the solvent and water peaks may not be marked. Check that the right solvent is picked.")
 if mode == "nmrdb":
     try:
         with st.spinner("Asking nmrdb.org for a ¹H prediction (only the structure is sent)…"):
@@ -358,8 +365,13 @@ with right:
     lettered = {n: L for L, ns in assign.items() for n in ns}
 
     st.subheader("3. Other labels (optional)")
-    st.caption("To mark an impurity or a solvent, type a symbol such as * or ◊ next to its peak, and "
-               "what it stands for. A peak that has a letter keeps the letter.")
+    st.caption(f"Solvent peaks marked automatically in {core.SOLVENTS[solvent]['name']}: "
+               f"{core.solvent_peaks_text(solvent)} (Fulmer et al., *Organometallics* 2010, 29, 2176). "
+               + (f"Water moves with temperature, the amount of water and what is dissolved; a peak whose top "
+                  f"is at {ww[0]:.2f}–{ww[1]:.2f} ppm is marked as water, so mark it by hand if it sits "
+                  f"outside that. " if (ww := core.water_window(solvent)) else "") +
+               "To mark an impurity or another solvent, type a symbol such as * or ◊ next to its "
+               "peak, and what it stands for. A peak that has a letter keeps the letter.")
     peaks_df = pd.DataFrame([dict(**{"Peak #": p["n"], "ppm": round(p["centre"], 2),
                                      "Range": f"{p['hi']:.2f}–{p['lo']:.2f}",
                                      "H from integral": None if p["solvent"] else round(p["area"] / scale, 2),

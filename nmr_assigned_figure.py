@@ -54,7 +54,7 @@ CONFIG = dict(
     csv="20240815_TC29_H_MeOD.1.fid.csv",           # MestReNova XY export (ppm, intensity)
     structure="C=C(C)C(=O)OCC(O)CO",                # SMILES, or a .mol file name
     name="GmMA (2,3-dihydroxypropyl methacrylate)",  # caption under the structure
-    solvent="CD3OD",                                # CD3OD, DMSO, CDCl3 or D2O
+    solvent="CD3OD",                                # a key of SOLVENTS below, e.g. CD3OD, DMSO, CDCl3
     out="GmMA_1H_NMR_assigned.png",                 # .png, .pdf or .svg
     xlim=None,                                      # e.g. (6.5, 1.0); None = automatic
     min_peak=0.02,                                  # ignore peaks smaller than this fraction of the largest
@@ -69,13 +69,57 @@ CONFIG = dict(
                                                     #   (e.g. from MestReNova); see the README
 )
 
-SOLVENTS = {   # residual used for referencing (search window, and the narrow width of the residual
-               # multiplet itself), plus other solvent peaks to label in grey
-    "CD3OD": dict(ref=3.31, window=(3.28, 3.36), core=0.015, label="CD$_3$OD", others={"HDO": (4.70, 4.95)}),
-    "DMSO":  dict(ref=2.50, window=(2.47, 2.54), core=0.015, label="DMSO", others={"H$_2$O": (3.30, 3.36)}),
-    "CDCl3": dict(ref=7.26, window=(7.22, 7.30), core=0.01, label="CHCl$_3$", others={"H$_2$O": (1.50, 1.62)}),
-    "D2O":   dict(ref=4.79, window=(4.60, 5.00), core=0.10, label="HDO", others={}),
+# Solvent peaks, from G. R. Fulmer, A. J. M. Miller, N. H. Sherden, H. E. Gottlieb, A. Nudelman,
+# B. M. Stoltz, J. E. Bercaw and K. I. Goldberg, Organometallics 2010, 29, 2176-2179, Table 1.
+# For each solvent: the residual peak used to re-reference the spectrum (ref, the window it is
+# searched in, and the half-width of its own narrow multiplet), and every other solvent peak to mark
+# in grey as (label, low ppm, high ppm). The water peak moves with temperature, the amount of water and
+# what is dissolved, so its window is wider than the residual's.
+SOLVENT_SOURCE = ("G. R. Fulmer, A. J. M. Miller, N. H. Sherden, H. E. Gottlieb, A. Nudelman, B. M. Stoltz, "
+                  "J. E. Bercaw and K. I. Goldberg, Organometallics 2010, 29, 2176-2179 (Table 1)")
+SOLVENTS = {
+    "CD3OD": dict(name="CD3OD (methanol-d4)", ref=3.31, window=(3.28, 3.36), core=0.015, label="CD$_3$OD",
+                  lit=[("residual CHD2OD", 3.31), ("water (HDO)", 4.87)],
+                  others=[("HDO", 4.70, 5.00)]),
+    "DMSO": dict(name="DMSO-d6", ref=2.50, window=(2.47, 2.54), core=0.015, label="DMSO",
+                 lit=[("residual DMSO-d5", 2.50), ("water", 3.33)],
+                 others=[("H$_2$O", 3.28, 3.38)]),
+    "CDCl3": dict(name="CDCl3 (chloroform-d)", ref=7.26, window=(7.22, 7.30), core=0.01, label="CHCl$_3$",
+                  lit=[("residual CHCl3", 7.26), ("water", 1.56)],
+                  others=[("H$_2$O", 1.50, 1.62)]),
+    "D2O": dict(name="D2O", ref=4.79, window=(4.60, 5.00), core=0.10, label="HDO",
+                lit=[("residual HDO", 4.79)], others=[]),
+    "Acetone-d6": dict(name="Acetone-d6", ref=2.05, window=(2.02, 2.09), core=0.015,
+                       label="acetone-d$_5$", lit=[("residual acetone-d5", 2.05), ("water", 2.84)],
+                       others=[("H$_2$O", 2.78, 2.90)]),
+    "CD3CN": dict(name="CD3CN (acetonitrile-d3)", ref=1.94, window=(1.91, 1.98), core=0.015,
+                  label="CD$_2$HCN", lit=[("residual CD2HCN", 1.94), ("water", 2.13)],
+                  others=[("H$_2$O", 2.08, 2.18)]),
+    "C6D6": dict(name="C6D6 (benzene-d6)", ref=7.16, window=(7.12, 7.20), core=0.01, label="C$_6$D$_5$H",
+                 lit=[("residual C6D5H", 7.16), ("water", 0.40)],
+                 others=[("H$_2$O", 0.34, 0.46)]),
+    "CD2Cl2": dict(name="CD2Cl2 (dichloromethane-d2)", ref=5.32, window=(5.29, 5.36), core=0.01,
+                   label="CHDCl$_2$", lit=[("residual CHDCl2", 5.32), ("water", 1.52)],
+                   others=[("H$_2$O", 1.46, 1.58)]),
+    "THF-d8": dict(name="THF-d8", ref=3.58, window=(3.55, 3.62), core=0.02, label="THF-d$_7$",
+                   lit=[("residual THF-d7", 3.58), ("residual THF-d7", 1.72), ("water", 2.46)],
+                   others=[("THF-d$_7$", 1.69, 1.75), ("H$_2$O", 2.40, 2.52)]),
+    "Toluene-d8": dict(name="Toluene-d8", ref=2.08, window=(2.05, 2.12), core=0.015, label="toluene-d$_7$",
+                       lit=[("residual CD2H", 2.08), ("residual aromatic", 6.97), ("residual aromatic", 7.01),
+                            ("residual aromatic", 7.09), ("water", 0.43)],
+                       others=[("toluene-d$_7$", 6.955, 6.985), ("toluene-d$_7$", 6.995, 7.025),
+                               ("toluene-d$_7$", 7.075, 7.105), ("H$_2$O", 0.37, 0.49)]),
 }
+
+
+def water_window(solvent):
+    """The (low, high) ppm window in which a peak is marked as water, or None (D2O: water is the residual)."""
+    return next(((lo, hi) for lab, lo, hi in SOLVENTS[solvent]["others"] if "O" in lab), None)
+
+
+def solvent_peaks_text(solvent):
+    """The solvent peaks looked for, in words: 'residual CHD2OD 3.31, water (HDO) 4.87 ppm'."""
+    return ", ".join(f"{what} {ppm:.2f}" for what, ppm in SOLVENTS[solvent]["lit"]) + " ppm"
 BLUE, GREY = "#1F4E9C", "0.45"
 DPI, FIG_W = 400, 7.2           # full page width; use 3.5 for one journal column
 BOND_PX, FONT_PX = 80, 40       # at 400 dpi: 0.2 in bonds, ~7 pt atom labels
@@ -152,7 +196,7 @@ def _segments(x, y):
 def find_peaks(x, y, solvent, min_peak):
     """Group the spectrum into multiplets and integrate each one."""
     s = SOLVENTS[solvent]
-    solv = {s["label"]: (s["ref"] - s["core"], s["ref"] + s["core"]), **s["others"]}
+    solv = [(s["label"], s["ref"] - s["core"], s["ref"] + s["core"])] + list(s["others"])
     # a sample multiplet that runs into a solvent peak (e.g. a CH2 at 2.47 next to DMSO, or a
     # quartet at 3.39 next to water) is split off from it: the solvent keeps only its own window
     sm = gaussian_filter1d(y, 0.002 / abs(np.median(np.diff(x))))
@@ -179,7 +223,7 @@ def find_peaks(x, y, solvent, min_peak):
             segs.append((lo, hi))
     # water / HDO: split only a stretch whose highest point is the water peak, and keep a side piece
     # separate only if it holds a peak of its own (not just the water's shoulder)
-    for c0, c1 in s["others"].values():
+    for _, c0, c1 in s["others"]:
         out = []
         for lo, hi in segs:
             m = (x >= lo) & (x <= hi)
@@ -206,7 +250,7 @@ def find_peaks(x, y, solvent, min_peak):
             continue
         centre = float(np.sum(x[m] * np.clip(y[m], 0, None)) / np.sum(np.clip(y[m], 0, None)))
         top = float(x[m][np.argmax(y[m])])
-        kind = next((name for name, (a, b) in solv.items() if a <= top <= b), None)
+        kind = next((name for name, a, b in solv if a <= top <= b), None)
         peaks.append(dict(lo=float(lo), hi=float(hi), centre=centre, top=top, height=float(y[m].max()),
                           area=float(area), solvent=kind))
     biggest = max((p["area"] for p in peaks if not p["solvent"]), default=1.0)
@@ -604,7 +648,9 @@ def predicted_shifts(mol, cfg):
 # ----------------------------------------------------------------------------
 NAMES = {1: "s", 2: "d", 3: "t", 4: "q", 5: "quint", 6: "sext", 7: "sept"}
 COUPLES = {  # in which solvents OH / NH protons still split their neighbours (elsewhere they exchange)
-    "O": ("DMSO",), "N": ("DMSO", "CDCl3"), "S": ("DMSO", "CDCl3"),
+    "O": ("DMSO",),
+    "N": ("DMSO", "CDCl3", "Acetone-d6", "CD3CN", "C6D6", "CD2Cl2", "THF-d8", "Toluene-d8"),
+    "S": ("DMSO", "CDCl3", "Acetone-d6", "CD3CN", "C6D6", "CD2Cl2", "THF-d8", "Toluene-d8"),
 }
 
 
