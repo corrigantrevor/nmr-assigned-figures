@@ -150,6 +150,14 @@ with st.sidebar:
         min_peak = st.slider("Ignore peaks smaller than this share of the largest", 0.0, 0.2, 0.02, 0.005,
                              format="%.3f")
         exch = st.checkbox("Also letter OH / NH protons", value=False)
+        use_split = st.checkbox("Check splitting patterns (n+1 rule)", value=True,
+                                help="Reads each peak's multiplet (s, d, t, q …) and compares it with the "
+                                     "splitting each letter should show from its neighbouring protons. "
+                                     "It flags mismatches and settles close calls; you still decide.")
+        mhz_in = st.number_input("Spectrometer frequency (MHz), for J in Hz", min_value=40, max_value=1200,
+                                 value=500, step=100,
+                                 help="Read from the Bruker folder when you upload one. For a MestReNova "
+                                      "file, set it here; it only changes the J values shown, not the letters.")
         one_col = st.checkbox("One journal column wide (3.5 in) instead of full page (7.2 in)")
         answers_file = st.file_uploader("Reuse answers from last time (.assignments.json)", type=["json"])
 
@@ -180,8 +188,8 @@ else:
     spec_bytes = spec_file.getvalue()
 if is_folder or spec_file.name.lower().endswith(".zip"):
     try:
-        bx, by, b_solvent, b_label = (bruker_zip.read_folder(spec_file) if is_folder
-                                      else bruker_zip.read(io.BytesIO(spec_bytes)))
+        bx, by, b_solvent, b_label, b_mhz = (bruker_zip.read_folder(spec_file, with_mhz=True) if is_folder
+                                             else bruker_zip.read(io.BytesIO(spec_bytes), with_mhz=True))
     except Exception as err:
         what = "folder" if is_folder else "zip"
         st.error(f"Couldn't find a processed Bruker spectrum in that {what}. Use the sample's folder "
@@ -194,6 +202,8 @@ if is_folder or spec_file.name.lower().endswith(".zip"):
                    "on the left. Change it there if that's a mistake.")
 else:
     spec_path.write_bytes(spec_bytes)
+    b_mhz = None
+mhz = round(b_mhz) if b_mhz else mhz_in
 if mol_file:
     struct_path = wd / "structure.mol"
     struct_path.write_bytes(mol_file.getvalue())
@@ -204,7 +214,7 @@ else:
 mode = ("nmrdb" if source.startswith("nmrdb") else "prospre" if source.startswith("PROSPRE")
         else "rules" if source.startswith("Built") else "my_shifts.csv")
 cfg = dict(csv=str(spec_path), structure=structure, name=name.strip(), solvent=solvent,
-           xlim=xr, min_peak=min_peak, label_exchangeable=exch, shifts=mode)
+           xlim=xr, min_peak=min_peak, label_exchangeable=exch, shifts=mode, mhz=mhz, splitting=use_split)
 
 try:
     (x, y), ref_msg = quiet(core.load_spectrum, str(spec_path), solvent)
@@ -283,12 +293,15 @@ except Exception:
 if not peaks or not envs:
     st.error("No peaks or no protons to label were found. Check the file and the structure.")
     st.stop()
+if use_split:
+    core.peak_multiplets(x, y, peaks, mhz)
+    core.expected_splitting(mol, envs, solvent)
 proposal, scale = core.propose(envs, peaks)
 numbers = {p["n"] for p in peaks}
 by_n = {p["n"]: p for p in peaks}
 
 # start a fresh set of answers whenever the inputs change
-key = hashlib.sha1(spec_bytes + json.dumps([structure, solvent, min_peak, exch, mode, src],
+key = hashlib.sha1(spec_bytes + json.dumps([structure, solvent, min_peak, exch, mode, src, use_split],
                                            default=str).encode()).hexdigest()[:12]
 if st.session_state.get("key") != key or st.session_state.get("answers_name") != getattr(answers_file, "name", None):
     assign, labels, legend = proposal, {}, {}
@@ -318,10 +331,11 @@ with right:
                "(e.g. 4, or 3,4 if it spans two peaks; leave blank to drop it). Compare **nH** with "
                "**H from integral** in the peak table to check a match.")
     letters_df = pd.DataFrame([dict(Letter=e["letter"], Protons=e["what"], nH=e["nH"], **{"Est. ppm": e["est"]},
-                                    **{"Peak #": ",".join(map(str, assign0.get(e["letter"], [])))})
+                                    **{"Peak #": ",".join(map(str, assign0.get(e["letter"], [])))},
+                                    **({"Expected splitting": core.describe_expected(e)} if use_split else {}))
                                for e in envs])
     letters_ed = st.data_editor(letters_df, hide_index=True, width="stretch", key=f"letters{ver}",
-                                disabled=["Letter", "Protons", "nH", "Est. ppm"])
+                                disabled=["Letter", "Protons", "nH", "Est. ppm", "Expected splitting"])
 
     assign, problems = {}, []
     for _, r in letters_ed.iterrows():
@@ -338,10 +352,11 @@ with right:
     peaks_df = pd.DataFrame([dict(**{"Peak #": p["n"], "ppm": round(p["centre"], 2),
                                      "Range": f"{p['hi']:.2f}–{p['lo']:.2f}",
                                      "H from integral": None if p["solvent"] else round(p["area"] / scale, 2),
+                                     **({"Splitting": core.describe_observed(p)} if use_split else {}),
                                      "Letter": "solvent" if p["solvent"] else "",
                                      "Your label": labels0.get(p["n"], "")}) for p in peaks])
     peaks_ed = st.data_editor(peaks_df, hide_index=True, width="stretch", key=f"peaks{ver}",
-                              disabled=["Peak #", "ppm", "Range", "H from integral", "Letter"])
+                              disabled=["Peak #", "ppm", "Range", "H from integral", "Splitting", "Letter"])
     peaks_ed["Letter"] = [("solvent" if by_n[n]["solvent"] else ",".join(
         L for L, ns in assign.items() if n in ns)) for n in peaks_ed["Peak #"]]
 
@@ -377,13 +392,81 @@ with left:
     st.image(prev, width="stretch")
 
 # ----------------------------------------------------------------------------
+# scores: the four textbook clues for each letter
+# ----------------------------------------------------------------------------
+st.divider()
+st.subheader("Scores: how well each letter fits its peak")
+rows = core.score_rows(envs, peaks, assign, scale)
+sig = core.signal_count(envs, peaks, assign)
+st.caption(f"**Signals:** the structure has {sig['expected']} proton environment"
+           f"{'s' if sig['expected'] != 1 else ''} to letter, and the spectrum has {sig['found']} sample "
+           f"peak{'s' if sig['found'] != 1 else ''}" +
+           (f"; {', '.join(f'#{n}' for n in sig['unlettered'])} carr{'y' if len(sig['unlettered']) > 1 else 'ies'} "
+            "no letter (an impurity, or a letter that spans two peaks?)" if sig["unlettered"] else "") +
+           ". Each score runs from 0 to 100. **Shift** is how close the peak is to the estimate, "
+           "**Integral** how close its integral is to the letter's protons, **Splitting** whether its number "
+           "of lines fits the n+1 rule, and **Signals** whether the letter has its own peak. "
+           "**Closest rival** is the letter that would fit that peak next best, and how many points the "
+           "current letter is ahead of it or behind it.")
+cfgP = {k: st.column_config.ProgressColumn(k, min_value=0, max_value=100, format="%d")
+        for k in list(core.RULES) + ["Overall"]}
+score_df = pd.DataFrame([dict(Letter=r["letter"], Peak=", ".join(f"#{n}" for n in r["peaks"]) or "none",
+                              **{k: r["scores"][k] for k in core.RULES}, Overall=r["overall"],
+                              **{"Closest rival": (f"{r['rival']} ({r['lead']:g} behind)" if r["rival"] and r["lead"] >= 0 else
+                                                  f"{r['rival']} ({-r['lead']:g} ahead)" if r["rival"] else "")},
+                              **{"Splitting seen vs expected": r["detail"]["Splitting"]})
+                         for r in rows])
+if not use_split:
+    score_df = score_df.drop(columns=["Splitting", "Splitting seen vs expected"])
+st.dataframe(score_df, hide_index=True, width="stretch", column_config=cfgP)
+if use_split:
+    for f in core.splitting_flags(rows):
+        st.warning(f)
+calls = core.close_calls(envs, peaks, assign, scale)
+
+
+def side_by_side(scores, n):
+    by = {p["n"]: p for p in peaks}
+    table = []
+    for k in list(core.RULES) + ["Overall"]:
+        if k == "Splitting" and not use_split:
+            continue
+        row = {"Clue": k}
+        for L, r in scores.items():
+            row[f"{L}: score"] = r["overall"] if k == "Overall" else r["scores"][k]
+            row[f"{L}: why"] = "" if k == "Overall" else r["detail"][k]
+        table.append(row)
+    cc = {c: st.column_config.ProgressColumn(c, min_value=0, max_value=100, format="%d")
+          for c in table[0] if c.endswith(": score")}
+    st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch", column_config=cc)
+
+
+if calls:
+    st.markdown(f"**Close calls** (swapping these letters changes the average score by less than "
+                f"{core.CLOSE} points; worth a second look):")
+    for c in calls:
+        st.markdown(f"Peak #{c['peak']}: {core.lead_text(c)}")
+        side_by_side({c["letter"]: c["mine"], c["rival"]: c["theirs"]}, c["peak"])
+with st.expander("Compare any two letters on one peak"):
+    sample_n = [p["n"] for p in peaks if not p["solvent"]]
+    k1, k2, k3 = st.columns(3)
+    cmp_n = k1.selectbox("Peak", sample_n, format_func=lambda n: f"#{n} ({by_n[n]['centre']:.2f} ppm)")
+    let = [e["letter"] for e in envs]
+    l1 = k2.selectbox("Letter", let, index=0)
+    l2 = k3.selectbox("Against", let, index=min(1, len(let) - 1))
+    side_by_side(core.compare(envs, peaks, scale, list(dict.fromkeys([l1, l2])), cmp_n), cmp_n)
+with DRAW_LOCK:
+    chart_png = core.draw_score_chart(rows, calls, str(wd / "scores.png"),
+                                      info=f"{sig['expected']} environments expected, {sig['found']} sample peaks found")
+
+# ----------------------------------------------------------------------------
 # step 4: the finished figure
 # ----------------------------------------------------------------------------
 st.divider()
 st.subheader("4. Download")
 stem = (name.split("(")[0].strip() or spec_name).replace(" ", "_") + "_1H_NMR_assigned"
 fig_png = draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, wd / "figure.png", one_column=one_col)
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.download_button("Figure (PNG, 400 dpi)", Path(fig_png).read_bytes(), f"{stem}.png", "image/png",
                    type="primary")
 for col, ext, mime in ((c2, "pdf", "application/pdf"), (c3, "svg", "image/svg+xml")):
@@ -393,6 +476,8 @@ core.save(cfg, peaks, assign, labels, legend)
 c4.download_button("My answers (to reuse next time)", core.saved_path(cfg).read_bytes(),
                    f"{spec_name}.assignments.json", "application/json",
                    help="Upload this under More options next time, and your letters come back.")
+c5.download_button("Score chart (PNG)", Path(chart_png).read_bytes(), f"{stem}_scores.png", "image/png",
+                   help="The scores for each letter, for your notebook or to show a colleague.")
 with st.expander("See the finished figure"):
     st.image(fig_png, width="stretch")
 if mode == "nmrdb" and src.startswith("nmrdb"):

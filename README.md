@@ -113,26 +113,35 @@ numbered in red (#1, #2, …) and the proposed letter above it:
 Shift estimates from: built-in rules.
 
 Proton environments
-  letter  protons                 nH   est. ppm  ->  peak
-  a       CH2 (one of =CH2)        1     6.10   ->  #1
-  b       CH2 (one of =CH2)        1     5.60   ->  #2
-  c       CH2                      2     4.20   ->  #4
-  d       CH                       1     4.05   ->  #5
-  e       CH2                      2     3.60   ->  #7
-  f       CH3                      3     1.80   ->  #9
+  letter  protons                 nH   est. ppm  ->  peak     expected splitting
+  a       CH2 (one of =CH2)        1     6.10   ->  #1       s (no neighbour H)
+  b       CH2 (one of =CH2)        1     5.60   ->  #2       s (no neighbour H)
+  c       CH2                      2     4.20   ->  #4       d (1 neighbour H); its two H may differ
+  d       CH                       1     4.05   ->  #5       quint (4 neighbour H), or tt if the sets differ
+  e       CH2                      2     3.60   ->  #7       d (1 neighbour H); its two H may differ
+  f       CH3                      3     1.80   ->  #9       s (no neighbour H)
 
 Peaks
-  peak   ppm    range          H (from integral)   label
-  #1     6.14    6.24-6.07          1.03          a
-  #2     5.63    5.73-5.52          1.08          b
+  peak   ppm    range          H (from integral)   label     splitting
+  #1     6.14    6.24-6.07          1.03          a                s
+  #2     5.63    5.73-5.52          1.08          b                s
   #3     4.83    5.00-4.71                        HDO (solvent)
-  #4     4.18    4.33-4.03          1.94          c
-  #5     3.88    4.03-3.79          0.90          d
-  #6     3.72    3.79-3.67          0.50
-  #7     3.59    3.67-3.45          1.86          e
-  #8     3.31    3.38-3.22                        CD3OD (solvent)
-  #9     1.95    2.09-1.81          3.16          f
-  #10    1.24    1.28-1.19          0.11
+  #4     4.18    4.33-4.03          1.94          c                m (8 lines)
+  #5     3.88    4.03-3.80          0.90          d                quint, J 8.8 Hz
+  #6     3.72    3.80-3.67          0.50                           m (6 lines)
+  #7     3.59    3.67-3.45          1.86          e                d, J 7.2 Hz
+  #8     3.31    3.33-3.29                        CD3OD (solvent)
+  #9     1.95    2.09-1.81          3.16          f                s
+  #10    1.24    1.28-1.19          0.11                           t, J 11.9 Hz
+
+Scores (0-100)   signals: 6 expected from the structure, 8 sample peaks found, #6, #10 without a letter
+  letter  signals  shift  integral  splitting  overall   closest rival
+  a           100     99        99        100       99   b, 21 points behind
+  b           100     99        95        100       98   a, 21 points behind
+  c           100    100        99        100      100   e, 23.5 points behind
+  d           100     79        91        100       93   c, 30 points behind
+  e           100    100        96        100       99   c, 23.5 points behind
+  f           100     84        98        100       95   b, 46.5 points behind
 ```
 
 (This example was run with `shifts="rules"`. With the default nmrdb.org
@@ -144,6 +153,11 @@ and the `est. ppm` values differ a little; the assignment is the same.)
   get a letter each.
 - **"H (from integral)"** is each peak's integral in protons. Compare it with
   `nH` to check an assignment at a glance.
+- **"expected splitting"** and **"splitting"** compare the pattern each letter
+  should show (n+1 rule) with the pattern read from its peak. J values use the
+  `mhz` setting.
+- **Scores** rate each letter on the four textbook clues; see
+  [How the proposal is made](#how-the-proposal-is-made-and-its-limits).
 - **Solvent and water peaks** are found and labelled in grey automatically.
 
 ### 2. Accept or correct
@@ -187,6 +201,8 @@ answers): `python nmr_assigned_figure.py --yes`.
 | `min_peak` | Ignore peaks smaller than this fraction of the largest | `0.02` |
 | `label_exchangeable` | Also letter OH / NH protons | `False` |
 | `shifts` | Where the shift estimates come from: `"nmrdb"`, `"rules"`, or a CSV file of your own predicted shifts (next section) | `"nmrdb"` |
+| `mhz` | Spectrometer frequency, used only to give coupling constants (J) in Hz | `500` |
+| `splitting` | Also read each peak's splitting pattern and use the n+1 rule as a cross-check (see below) | `True` |
 
 ## Shift estimates
 
@@ -292,8 +308,34 @@ read as its separate protons.
   estimated shift and the proton count, with no peak used twice. It is solved
   as one optimisation over all letters (SciPy `milp`), so the letters are
   placed together rather than one at a time.
+- **Splitting** (on by default; `splitting=False` turns it off) is the third
+  clue. The script counts the resolved lines in each peak and names the
+  pattern (s, d, t, q, quint, sext, sept, dd, dt, td, ddd, or m). From the
+  structure it works out how each letter should split by the n+1 rule: the
+  protons on neighbouring atoms (three bonds away) split it into n+1 lines if
+  they all couple equally, and up to (n₁+1)(n₂+1)… lines if they don't.
+  Equivalent protons don't split each other; OH and NH protons count only where
+  they don't exchange (OH in DMSO, NH in DMSO or CDCl₃); small couplings (the
+  two H of a =CH₂, allylic) can add lines but aren't required; and the two H of
+  a CH₂ next to a stereocentre may differ. A peak whose line count doesn't fit
+  adds a small penalty to that pairing, enough to settle a close call between
+  two letters but not to overrule a clear shift and integral match. Peaks that
+  hold two letters aren't checked, because the patterns overlap.
+- **Scores** for the four textbook clues are printed after the tables (and
+  drawn as `<out>_scores.png`; on the web page as a chart): *Signals* (does the
+  letter have its own peak; the total number of environments against the
+  number of sample peaks is given above the table), *Shift*, *Integral* and
+  *Splitting*, each from 0 to 100, with an overall score and each letter's
+  closest rival for its peak. Where two letters could swap peaks and lose less
+  than 10 points on average, the script shows them side by side as a close
+  call, and it writes a *Check:* line for any letter whose peak doesn't show
+  the expected splitting. The web page also lets you compare any two letters on
+  any peak.
 
-Always check the proposal. It works best for small, clean monomers. It will need
+Always check the proposal. It works best for small, clean monomers. The
+splitting check reads first-order patterns; second-order (roofed or
+strongly coupled) multiplets and broad lines are read as `m` or with fewer
+lines, which costs little. It will need
 correcting for overlapping multiplets, strongly shifted protons that the simple
 rules don't cover, and samples that aren't what the structure says. That's why
 it stops to ask.
