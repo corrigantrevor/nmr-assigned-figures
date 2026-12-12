@@ -17,9 +17,20 @@ import pandas as pd
 import streamlit as st
 from rdkit import Chem
 
+import importlib
+
 import bruker_zip
 import prospre_csv
 import nmr_assigned_figure as core
+
+# A running page keeps the helper modules it first imported, even after an update brings new
+# versions of them. Reload each once per server process, and again whenever its file changes,
+# so app.py never calls an old copy.
+for _mod in (bruker_zip, prospre_csv, core):
+    _mtime = Path(_mod.__file__).stat().st_mtime
+    if getattr(_mod, "_loaded_mtime", None) != _mtime:
+        _mod = importlib.reload(_mod)
+        _mod._loaded_mtime = _mtime
 
 st.set_page_config(page_title="Assigned 1H NMR figure", layout="wide")
 DRAW_LOCK = threading.Lock()        # the figure width is a setting shared by everyone using the page
@@ -115,7 +126,10 @@ with st.sidebar:
         spec_file = st.file_uploader("Zipped Bruker folder, or a MestReNova NMR CSV file",
                                      type=["zip", "csv", "txt", "tsv"],
                                      help="MestReNova: File ▸ Save As…, with Save as type set to NMR CSV File (*.csv *.txt).")
-    solvent = st.selectbox("NMR solvent", list(core.SOLVENTS), index=0)
+    solvent = st.selectbox("NMR solvent", list(core.SOLVENTS), index=0,
+                           format_func=lambda k: core.SOLVENTS[k]["name"],
+                           help="Sets the residual peak used to reference the spectrum and the solvent "
+                                "and water peaks marked in grey.")
     how = st.radio("Structure", ["Paste a SMILES", "Upload a .mol file"], horizontal=True)
     smiles, mol_file = "", None
     if how == "Paste a SMILES":
@@ -232,6 +246,10 @@ except Exception:
     st.stop()
 
 notes = [ref_msg]
+if ref_msg.startswith("Solvent residual not found"):
+    st.warning(f"The {core.SOLVENTS[solvent]['name']} residual peak wasn't found near "
+               f"{core.SOLVENTS[solvent]['ref']:.2f} ppm, so the spectrum keeps its own referencing and "
+               "the solvent and water peaks may not be marked. Check that the right solvent is picked.")
 if mode == "nmrdb":
     try:
         with st.spinner("Asking nmrdb.org for a ¹H prediction (only the structure is sent)…"):
@@ -347,8 +365,13 @@ with right:
     lettered = {n: L for L, ns in assign.items() for n in ns}
 
     st.subheader("3. Other labels (optional)")
-    st.caption("To mark an impurity or a solvent, type a symbol such as * or ◊ next to its peak, and "
-               "what it stands for. A peak that has a letter keeps the letter.")
+    st.caption(f"Solvent peaks marked automatically in {core.SOLVENTS[solvent]['name']}: "
+               f"{core.solvent_peaks_text(solvent)} (Fulmer et al., *Organometallics* 2010, 29, 2176). "
+               + (f"Water moves with temperature, the amount of water and what is dissolved; a peak whose top "
+                  f"is at {ww[0]:.2f}–{ww[1]:.2f} ppm is marked as water, so mark it by hand if it sits "
+                  f"outside that. " if (ww := core.water_window(solvent)) else "") +
+               "To mark an impurity or another solvent, type a symbol such as * or ◊ next to its "
+               "peak, and what it stands for. A peak that has a letter keeps the letter.")
     peaks_df = pd.DataFrame([dict(**{"Peak #": p["n"], "ppm": round(p["centre"], 2),
                                      "Range": f"{p['hi']:.2f}–{p['lo']:.2f}",
                                      "H from integral": None if p["solvent"] else round(p["area"] / scale, 2),
@@ -384,41 +407,127 @@ with right:
         st.session_state.update(start=(proposal, {}, {}), ver=ver + 1)
         st.rerun()
 
+def score_bar(v, width=90):
+    """A score as a bar coloured by band (good, check, mismatch), with the number."""
+    v = int(round(v))
+    col = core.band_colour(v)
+    return (f"<div style='display:flex;align-items:center;gap:6px' title='{core.band(v)}'>"
+            f"<div style='flex:0 0 {width}px;height:12px;background:{col}2E;border-radius:3px'>"
+            f"<div style='width:{max(v, 3)}%;height:100%;background:{col};border-radius:3px'></div></div>"
+            f"<span style='font-variant-numeric:tabular-nums'>{v}</span></div>")
+
+
+# the scores, worked out before the preview so the overall score can sit right under it
+rows = core.score_rows(envs, peaks, assign, scale)
+sig = core.signal_count(envs, peaks, assign)
+sig_notes = core.signal_notes(sig, envs)
+sig_score = core.signal_score(sig, peaks)
+total, set_by = core.assignment_score(rows, sig_score)
+
 with left:
     st.subheader("Preview")
     st.caption("Red numbers are the peak numbers used in the tables; they are not on the final figure.")
     prev = draw(cfg, x, y, mol, envs, peaks, assign, labels, legend, wd / "preview.png", numbers=True,
                 one_column=one_col)
     st.image(prev, width="stretch")
+    st.markdown(
+        "<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>"
+        "<b>Overall assignment score</b>" + score_bar(total, 160) +
+        f"<b style='color:{core.band_colour(total)}'>{core.band(total)}</b></div>",
+        unsafe_allow_html=True)
+    st.caption(f"The overall score is the weakest part of the assignment, here {set_by}: the lowest of "
+               "the signals score and every letter's overall score, so one poor letter is never hidden "
+               "by good ones. The details are under Checks below.")
 
 # ----------------------------------------------------------------------------
-# scores: the four textbook clues for each letter
+# checks: the number of signals for the whole spectrum, then the other three clues per letter
 # ----------------------------------------------------------------------------
 st.divider()
-st.subheader("Scores: how well each letter fits its peak")
-rows = core.score_rows(envs, peaks, assign, scale)
-sig = core.signal_count(envs, peaks, assign)
-st.caption(f"**Signals:** the structure has {sig['expected']} proton environment"
-           f"{'s' if sig['expected'] != 1 else ''} to letter, and the spectrum has {sig['found']} sample "
-           f"peak{'s' if sig['found'] != 1 else ''}" +
-           (f"; {', '.join(f'#{n}' for n in sig['unlettered'])} carr{'y' if len(sig['unlettered']) > 1 else 'ies'} "
-            "no letter (an impurity, or a letter that spans two peaks?)" if sig["unlettered"] else "") +
-           ". Each score runs from 0 to 100. **Shift** is how close the peak is to the estimate, "
-           "**Integral** how close its integral is to the letter's protons, **Splitting** whether its number "
-           "of lines fits the n+1 rule, and **Signals** whether the letter has its own peak. "
+st.subheader("Checks: the four textbook clues")
+st.markdown(
+    "A ¹H spectrum is read with four clues. The number of signals is checked for the whole spectrum, "
+    "and the other three are scored for each letter:\n"
+    "- **Signals:** each set of chemically different protons gives its own peak, so the count of peaks "
+    "should match the count of proton environments in the structure.\n"
+    "- **Shift:** where a peak sits (ppm) shows the protons' surroundings; nearby electronegative atoms, "
+    "double bonds and rings move it downfield.\n"
+    "- **Integral:** the area under a peak is proportional to how many protons make it.\n"
+    "- **Splitting:** a peak splits into n+1 lines when n equivalent protons sit on the neighbouring "
+    "carbons (the n+1 rule).\n\n"
+    "Source: Pavia, D. L.; Lampman, G. M.; Kriz, G. S.; Vyvyan, J. R. *Introduction to Spectroscopy*, "
+    "5th ed.; Cengage Learning: Stamford, CT, 2015; Chapters 5 and 7.")
+st.markdown("<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>"
+            "<b>Signals (whole spectrum)</b>" + score_bar(sig_score, 120) +
+            f"<b style='color:{core.band_colour(sig_score)}'>{core.band(sig_score)}</b></div>",
+            unsafe_allow_html=True)
+st.caption("The signals score gives each proton environment full credit for a peak to itself, half "
+           "credit when it shares a peak with another letter and none when it has no peak, then scales "
+           "the average by the share of the sample's integral that carries a letter. It uses the same "
+           "bands as the letters: in tests every correct assignment scored 79 or more (with up to 10% "
+           "impurity), and 85 of 86 broken ones scored under 75.")
+m1, m2, m3 = st.columns(3)
+m1.metric("Proton environments in the structure", sig["expected"])
+m2.metric("Sample peaks in the spectrum", sig["found"],
+          help="Solvent peaks are left out.")
+m3.metric("Environments with a peak to themselves", f"{sig['own_peak']} of {sig['expected']}")
+if len(sig_notes) == 1:
+    st.success("Every environment has its own peak, and every sample peak has a letter.")
+else:
+    st.warning("\n".join(f"- {n}" for n in sig_notes[1:]))
+st.markdown("**Scores for each letter**")
+st.markdown("**What the scores mean.** 100 means the peak sits exactly at the estimated shift, its "
+            "integral exactly matches the letter's proton count, and its number of lines is exactly what "
+            "the n+1 rule predicts. The bars change colour by band:\n" +
+            "\n".join(f"- <span style='display:inline-block;width:0.9em;height:0.9em;border-radius:2px;"
+                      f"background:{col};vertical-align:-0.1em'></span> **{lo}–{hi} {name}:** {what}."
+                      for name, lo, hi, col, what in core.BANDS) +
+            "\n\nThe bands come from tests on five spectra: 18 of 19 correct letter-peak pairs scored 75 or "
+            "more overall, and 50 of 62 deliberately wrong pairs scored under 50.",
+            unsafe_allow_html=True)
+st.caption("**Shift** is how close the peak is to the estimate, "
+           "**Integral** how close its integral is to the letter's protons, and **Splitting** whether its "
+           "number of lines fits the n+1 rule. **Overall** is the average of the three. "
            "**Closest rival** is the letter that would fit that peak next best, and how many points the "
            "current letter is ahead of it or behind it.")
-cfgP = {k: st.column_config.ProgressColumn(k, min_value=0, max_value=100, format="%d")
-        for k in list(core.RULES) + ["Overall"]}
-score_df = pd.DataFrame([dict(Letter=r["letter"], Peak=", ".join(f"#{n}" for n in r["peaks"]) or "none",
+
+
+def score_table(table, score_cols):
+    """An HTML table whose score cells are bars coloured by band (good, check, mismatch), with the number."""
+    import html as _h
+    if not table:
+        return
+    cols = list(table[0])
+    th = "".join(f"<th style='text-align:left;padding:4px 8px;font-weight:600'>{_h.escape(str(c))}</th>"
+                 for c in cols)
+    body = []
+    for row in table:
+        tds = []
+        for c in cols:
+            v = row[c]
+            if c in score_cols:
+                if v is None or (isinstance(v, float) and v != v):
+                    cell = "<span style='opacity:0.6'>n/a</span>"
+                else:
+                    cell = score_bar(v)
+            else:
+                cell = _h.escape("" if v is None else str(v))
+            tds.append(f"<td style='padding:4px 8px;white-space:nowrap'>{cell}</td>")
+        body.append("<tr style='border-top:1px solid rgba(128,128,128,0.25)'>" + "".join(tds) + "</tr>")
+    st.markdown("<div style='overflow-x:auto'><table style='border-collapse:collapse;font-size:0.9em;"
+                f"width:100%'><thead><tr>{th}</tr></thead><tbody>{''.join(body)}</tbody></table></div>",
+                unsafe_allow_html=True)
+
+
+score_tbl = [dict(Letter=r["letter"], Peak=", ".join(f"#{n}" for n in r["peaks"]) or "none",
                               **{k: r["scores"][k] for k in core.RULES}, Overall=r["overall"],
                               **{"Closest rival": (f"{r['rival']} ({r['lead']:g} behind)" if r["rival"] and r["lead"] >= 0 else
                                                   f"{r['rival']} ({-r['lead']:g} ahead)" if r["rival"] else "")},
                               **{"Splitting seen vs expected": r["detail"]["Splitting"]})
-                         for r in rows])
+             for r in rows]
 if not use_split:
-    score_df = score_df.drop(columns=["Splitting", "Splitting seen vs expected"])
-st.dataframe(score_df, hide_index=True, width="stretch", column_config=cfgP)
+    for d in score_tbl:
+        d.pop("Splitting"); d.pop("Splitting seen vs expected")
+score_table(score_tbl, set(core.RULES) | {"Overall"})
 if use_split:
     for f in core.splitting_flags(rows):
         st.warning(f)
@@ -436,14 +545,12 @@ def side_by_side(scores, n):
             row[f"{L}: score"] = r["overall"] if k == "Overall" else r["scores"][k]
             row[f"{L}: why"] = "" if k == "Overall" else r["detail"][k]
         table.append(row)
-    cc = {c: st.column_config.ProgressColumn(c, min_value=0, max_value=100, format="%d")
-          for c in table[0] if c.endswith(": score")}
-    st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch", column_config=cc)
+    score_table(table, {c for c in table[0] if c.endswith(": score")})
 
 
 if calls:
-    st.markdown(f"**Close calls** (swapping these letters changes the average score by less than "
-                f"{core.CLOSE} points; worth a second look):")
+    st.markdown(f"**Close calls** (the lead is under {core.CLOSE} points, or the rival would fit "
+                "better; worth a second look):")
     for c in calls:
         st.markdown(f"Peak #{c['peak']}: {core.lead_text(c)}")
         side_by_side({c["letter"]: c["mine"], c["rival"]: c["theirs"]}, c["peak"])
@@ -457,7 +564,8 @@ with st.expander("Compare any two letters on one peak"):
     side_by_side(core.compare(envs, peaks, scale, list(dict.fromkeys([l1, l2])), cmp_n), cmp_n)
 with DRAW_LOCK:
     chart_png = core.draw_score_chart(rows, calls, str(wd / "scores.png"),
-                                      info=f"{sig['expected']} environments expected, {sig['found']} sample peaks found")
+                                      signals=sig_notes, signal_score=sig_score,
+                                      overall=(total, set_by))
 
 # ----------------------------------------------------------------------------
 # step 4: the finished figure

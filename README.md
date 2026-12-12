@@ -134,14 +134,22 @@ Peaks
   #9     1.95    2.09-1.81          3.16          f                s
   #10    1.24    1.28-1.19          0.11                           t, J 11.9 Hz
 
-Scores (0-100)   signals: 6 expected from the structure, 8 sample peaks found, #6, #10 without a letter
-  letter  signals  shift  integral  splitting  overall   closest rival
-  a           100     99        99        100       99   b, 21 points behind
-  b           100     99        95        100       98   a, 21 points behind
-  c           100    100        99        100      100   e, 23.5 points behind
-  d           100     79        91        100       93   c, 30 points behind
-  e           100    100        96        100       99   c, 23.5 points behind
-  f           100     84        98        100       95   b, 46.5 points behind
+Overall assignment score: 90 (Good fit), set by the weakest part: letter d
+
+Signals (whole spectrum): score 94 (Good fit). 6 proton environments expected from the structure, 8 sample peaks found; 6 of 6 environments have a peak to themselves.
+  - Peaks #6, #10 carry no letter: an impurity, a second solvent or water, or an environment the structure doesn't show?
+
+Scores (0-100; 100 = exactly at the estimated shift, integral and splitting)
+  75-100 Good fit: within about 0.2 ppm of the estimate, integral within about 20%, splitting as expected
+  50-74  Check: 0.2 to 0.3 ppm off, integral 20 to 33% off, or one line short or one too many
+   0-49  Mismatch: more than 0.3 ppm off, integral off by more than a third, or a clearly different pattern
+  letter  shift  integral  splitting  overall             closest rival
+  a          99        99        100       99 (Good fit)   b, 28 points behind
+  b          99        95        100       98 (Good fit)   a, 28 points behind
+  c         100        99        100      100 (Good fit)   e, 31 points behind
+  d          79        91        100       90 (Good fit)   c, 39.5 points behind
+  e         100        96        100       98 (Good fit)   c, 31 points behind
+  f          84        98        100       94 (Good fit)   e, 62.5 points behind
 ```
 
 (This example was run with `shifts="rules"`. With the default nmrdb.org
@@ -156,9 +164,30 @@ and the `est. ppm` values differ a little; the assignment is the same.)
 - **"expected splitting"** and **"splitting"** compare the pattern each letter
   should show (n+1 rule) with the pattern read from its peak. J values use the
   `mhz` setting.
-- **Scores** rate each letter on the four textbook clues; see
+- **Signals** check the whole spectrum (environments against peaks), and
+  **Scores** rate each letter on shift, integral and splitting; see
   [How the proposal is made](#how-the-proposal-is-made-and-its-limits).
-- **Solvent and water peaks** are found and labelled in grey automatically.
+- **Solvent and water peaks** are found and labelled in grey automatically,
+  from the values in Table 1 of G. R. Fulmer *et al.*, *Organometallics* 2010,
+  **29**, 2176–2179:
+
+  | Solvent (`solvent=`) | Residual peak(s), ppm | Water, ppm | Marked as water if its top is at |
+  |---|---|---|---|
+  | `CD3OD` | 3.31 | 4.87 | 4.70–5.00 |
+  | `DMSO` (DMSO-d₆) | 2.50 | 3.33 | 3.28–3.38 |
+  | `CDCl3` | 7.26 | 1.56 | 1.50–1.62 |
+  | `D2O` | 4.79 (HDO) | – | – |
+  | `Acetone-d6` | 2.05 | 2.84 | 2.78–2.90 |
+  | `CD3CN` | 1.94 | 2.13 | 2.08–2.18 |
+  | `C6D6` | 7.16 | 0.40 | 0.34–0.46 |
+  | `CD2Cl2` | 5.32 | 1.52 | 1.46–1.58 |
+  | `THF-d8` | 3.58, 1.72 | 2.46 | 2.40–2.52 |
+  | `Toluene-d8` | 2.08, 6.97, 7.01, 7.09 | 0.43 | 0.37–0.49 |
+
+  The spectrum is first re-referenced to the first residual peak listed. Water
+  moves with temperature, the amount of water and what is dissolved, so its
+  window is wider than the residual's; if your water peak sits outside it, label
+  it yourself.
 
 ### 2. Accept or correct
 
@@ -195,7 +224,7 @@ answers): `python nmr_assigned_figure.py --yes`.
 | `csv` | MestReNova NMR CSV export | `"20240815_TC29_H_MeOD.1.fid.csv"` |
 | `structure` | SMILES, or a `.mol` file saved from MestReNova or ChemDraw | `"C=C(C)C(=O)OCC(O)CO"` |
 | `name` | Caption under the structure | `"GmMA (...)"` |
-| `solvent` | `CD3OD`, `DMSO`, `CDCl3` or `D2O` (sets the referencing and the grey solvent labels) | `"CD3OD"` |
+| `solvent` | `CD3OD`, `DMSO`, `CDCl3`, `D2O`, `Acetone-d6`, `CD3CN`, `C6D6`, `CD2Cl2`, `THF-d8` or `Toluene-d8` (sets the referencing and the grey solvent labels) | `"CD3OD"` |
 | `out` | Output file (`.png`, `.pdf` or `.svg`) | `"GmMA_1H_NMR_assigned.png"` |
 | `xlim` | Plotted ppm range, high first; `None` = fitted to the labelled peaks | `None` or `(6.5, 1.0)` |
 | `min_peak` | Ignore peaks smaller than this fraction of the largest | `0.02` |
@@ -321,16 +350,57 @@ read as its separate protons.
   adds a small penalty to that pairing, enough to settle a close call between
   two letters but not to overrule a clear shift and integral match. Peaks that
   hold two letters aren't checked, because the patterns overlap.
-- **Scores** for the four textbook clues are printed after the tables (and
-  drawn as `<out>_scores.png`; on the web page as a chart): *Signals* (does the
-  letter have its own peak; the total number of environments against the
-  number of sample peaks is given above the table), *Shift*, *Integral* and
-  *Splitting*, each from 0 to 100, with an overall score and each letter's
-  closest rival for its peak. Where two letters could swap peaks and lose less
-  than 10 points on average, the script shows them side by side as a close
-  call, and it writes a *Check:* line for any letter whose peak doesn't show
-  the expected splitting. The web page also lets you compare any two letters on
-  any peak.
+- **Signals** are checked for the spectrum as a whole, printed after the
+  tables: the number of proton environments in the structure, the number of
+  sample peaks, and how many environments have a peak to themselves. It lists
+  any letter with no peak, any peak that carries two letters (fine if they
+  overlap, otherwise one environment is missing its peak), any letter spread
+  over two peaks, and any peak without a letter. It also gets a score from 0
+  to 100, in the same colour bands as the letters (below): each environment
+  earns full credit for a peak to itself, half credit when it shares a peak
+  with another letter and none when it has no peak, and the average is scaled
+  by the share of the sample's integral that carries a letter. 100 means every
+  environment has its own peak and every sample peak has a letter. In tests on
+  the five spectra below, every correct assignment scored 88 to 100, and still
+  79 or more with an unlettered impurity of up to 10% of the integral; 85 of 86
+  broken ones (a letter missing, a letter on the wrong peak, the wrong
+  structure, or an impurity of 50%) scored under 75.
+- **Overall assignment score** is the weakest part of the assignment: the
+  lowest of the signals score and every letter's overall score, with what sets
+  it. It is the lowest rather than the average so that one poor letter is
+  never hidden by good ones. It is printed first, drawn at the top of the
+  score chart, and shown on the web page right under the spectrum preview.
+- **Scores** for the other three clues follow (and are drawn as
+  `<out>_scores.png`, with the signal check at the top; on the web page as a
+  chart): *Shift*, *Integral* and *Splitting*, each from 0 to 100, with an
+  overall score (their average) and each letter's closest rival for its peak.
+  100 means the peak sits exactly at the estimated shift, its integral exactly
+  matches the letter's proton count, and its number of lines is exactly what
+  the n+1 rule predicts. The bars are coloured by band:
+
+  | Score | Band | Colour | What it usually means |
+  |---|---|---|---|
+  | 75–100 | Good fit | blue | within about 0.2 ppm of the estimate, integral within about 20%, splitting as expected |
+  | 50–74 | Check | yellow | 0.2 to 0.3 ppm off, integral 20 to 33% off, or one line short or one too many |
+  | 0–49 | Mismatch | red | more than 0.3 ppm off, integral off by more than a third, or a clearly different pattern |
+
+  The bands were set by scoring every correct letter-peak pair, and every
+  deliberately wrong one (each letter put on another letter's peak), in five
+  test spectra (the GmMA spectrum here and four synthetic ones, with
+  rule-based shifts). 18 of 19 correct pairs scored 75 or more overall; the
+  other sat on a peak the program had cut in two, so its low score was a real
+  warning. 50 of 62 wrong pairs scored under 50, 9 fell in the check band and
+  3 scored 75 or more; those 3 were vinyl protons with almost the same shift,
+  which the close-call comparison below is there to catch. Where two letters could swap peaks and
+  lose less than 10 points on average, the script shows them side by side as a
+  close call, and it writes a *Check:* line for any letter whose peak doesn't
+  show the expected splitting. The web page also lets you compare any two
+  letters on any peak. The four clues are the standard ones for reading a ¹H spectrum:
+  the number of signals (one per set of chemically different protons), the
+  chemical shift, the integral (proportional to the number of protons) and the
+  splitting (n+1 lines for n neighbouring protons); see D. L. Pavia,
+  G. M. Lampman, G. S. Kriz and J. R. Vyvyan, *Introduction to Spectroscopy*,
+  5th ed., Cengage Learning, Stamford, CT, 2015, chapters 5 and 7.
 
 Always check the proposal. It works best for small, clean monomers. The
 splitting check reads first-order patterns; second-order (roofed or

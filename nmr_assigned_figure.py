@@ -54,7 +54,7 @@ CONFIG = dict(
     csv="20240815_TC29_H_MeOD.1.fid.csv",           # MestReNova XY export (ppm, intensity)
     structure="C=C(C)C(=O)OCC(O)CO",                # SMILES, or a .mol file name
     name="GmMA (2,3-dihydroxypropyl methacrylate)",  # caption under the structure
-    solvent="CD3OD",                                # CD3OD, DMSO, CDCl3 or D2O
+    solvent="CD3OD",                                # a key of SOLVENTS below, e.g. CD3OD, DMSO, CDCl3
     out="GmMA_1H_NMR_assigned.png",                 # .png, .pdf or .svg
     xlim=None,                                      # e.g. (6.5, 1.0); None = automatic
     min_peak=0.02,                                  # ignore peaks smaller than this fraction of the largest
@@ -69,13 +69,57 @@ CONFIG = dict(
                                                     #   (e.g. from MestReNova); see the README
 )
 
-SOLVENTS = {   # residual used for referencing (search window, and the narrow width of the residual
-               # multiplet itself), plus other solvent peaks to label in grey
-    "CD3OD": dict(ref=3.31, window=(3.28, 3.36), core=0.015, label="CD$_3$OD", others={"HDO": (4.70, 4.95)}),
-    "DMSO":  dict(ref=2.50, window=(2.47, 2.54), core=0.015, label="DMSO", others={"H$_2$O": (3.30, 3.36)}),
-    "CDCl3": dict(ref=7.26, window=(7.22, 7.30), core=0.01, label="CHCl$_3$", others={"H$_2$O": (1.50, 1.62)}),
-    "D2O":   dict(ref=4.79, window=(4.60, 5.00), core=0.10, label="HDO", others={}),
+# Solvent peaks, from G. R. Fulmer, A. J. M. Miller, N. H. Sherden, H. E. Gottlieb, A. Nudelman,
+# B. M. Stoltz, J. E. Bercaw and K. I. Goldberg, Organometallics 2010, 29, 2176-2179, Table 1.
+# For each solvent: the residual peak used to re-reference the spectrum (ref, the window it is
+# searched in, and the half-width of its own narrow multiplet), and every other solvent peak to mark
+# in grey as (label, low ppm, high ppm). The water peak moves with temperature, the amount of water and
+# what is dissolved, so its window is wider than the residual's.
+SOLVENT_SOURCE = ("G. R. Fulmer, A. J. M. Miller, N. H. Sherden, H. E. Gottlieb, A. Nudelman, B. M. Stoltz, "
+                  "J. E. Bercaw and K. I. Goldberg, Organometallics 2010, 29, 2176-2179 (Table 1)")
+SOLVENTS = {
+    "CD3OD": dict(name="CD3OD (methanol-d4)", ref=3.31, window=(3.28, 3.36), core=0.015, label="CD$_3$OD",
+                  lit=[("residual CHD2OD", 3.31), ("water (HDO)", 4.87)],
+                  others=[("HDO", 4.70, 5.00)]),
+    "DMSO": dict(name="DMSO-d6", ref=2.50, window=(2.47, 2.54), core=0.015, label="DMSO",
+                 lit=[("residual DMSO-d5", 2.50), ("water", 3.33)],
+                 others=[("H$_2$O", 3.28, 3.38)]),
+    "CDCl3": dict(name="CDCl3 (chloroform-d)", ref=7.26, window=(7.22, 7.30), core=0.01, label="CHCl$_3$",
+                  lit=[("residual CHCl3", 7.26), ("water", 1.56)],
+                  others=[("H$_2$O", 1.50, 1.62)]),
+    "D2O": dict(name="D2O", ref=4.79, window=(4.60, 5.00), core=0.10, label="HDO",
+                lit=[("residual HDO", 4.79)], others=[]),
+    "Acetone-d6": dict(name="Acetone-d6", ref=2.05, window=(2.02, 2.09), core=0.015,
+                       label="acetone-d$_5$", lit=[("residual acetone-d5", 2.05), ("water", 2.84)],
+                       others=[("H$_2$O", 2.78, 2.90)]),
+    "CD3CN": dict(name="CD3CN (acetonitrile-d3)", ref=1.94, window=(1.91, 1.98), core=0.015,
+                  label="CD$_2$HCN", lit=[("residual CD2HCN", 1.94), ("water", 2.13)],
+                  others=[("H$_2$O", 2.08, 2.18)]),
+    "C6D6": dict(name="C6D6 (benzene-d6)", ref=7.16, window=(7.12, 7.20), core=0.01, label="C$_6$D$_5$H",
+                 lit=[("residual C6D5H", 7.16), ("water", 0.40)],
+                 others=[("H$_2$O", 0.34, 0.46)]),
+    "CD2Cl2": dict(name="CD2Cl2 (dichloromethane-d2)", ref=5.32, window=(5.29, 5.36), core=0.01,
+                   label="CHDCl$_2$", lit=[("residual CHDCl2", 5.32), ("water", 1.52)],
+                   others=[("H$_2$O", 1.46, 1.58)]),
+    "THF-d8": dict(name="THF-d8", ref=3.58, window=(3.55, 3.62), core=0.02, label="THF-d$_7$",
+                   lit=[("residual THF-d7", 3.58), ("residual THF-d7", 1.72), ("water", 2.46)],
+                   others=[("THF-d$_7$", 1.69, 1.75), ("H$_2$O", 2.40, 2.52)]),
+    "Toluene-d8": dict(name="Toluene-d8", ref=2.08, window=(2.05, 2.12), core=0.015, label="toluene-d$_7$",
+                       lit=[("residual CD2H", 2.08), ("residual aromatic", 6.97), ("residual aromatic", 7.01),
+                            ("residual aromatic", 7.09), ("water", 0.43)],
+                       others=[("toluene-d$_7$", 6.955, 6.985), ("toluene-d$_7$", 6.995, 7.025),
+                               ("toluene-d$_7$", 7.075, 7.105), ("H$_2$O", 0.37, 0.49)]),
 }
+
+
+def water_window(solvent):
+    """The (low, high) ppm window in which a peak is marked as water, or None (D2O: water is the residual)."""
+    return next(((lo, hi) for lab, lo, hi in SOLVENTS[solvent]["others"] if "O" in lab), None)
+
+
+def solvent_peaks_text(solvent):
+    """The solvent peaks looked for, in words: 'residual CHD2OD 3.31, water (HDO) 4.87 ppm'."""
+    return ", ".join(f"{what} {ppm:.2f}" for what, ppm in SOLVENTS[solvent]["lit"]) + " ppm"
 BLUE, GREY = "#1F4E9C", "0.45"
 DPI, FIG_W = 400, 7.2           # full page width; use 3.5 for one journal column
 BOND_PX, FONT_PX = 80, 40       # at 400 dpi: 0.2 in bonds, ~7 pt atom labels
@@ -152,7 +196,7 @@ def _segments(x, y):
 def find_peaks(x, y, solvent, min_peak):
     """Group the spectrum into multiplets and integrate each one."""
     s = SOLVENTS[solvent]
-    solv = {s["label"]: (s["ref"] - s["core"], s["ref"] + s["core"]), **s["others"]}
+    solv = [(s["label"], s["ref"] - s["core"], s["ref"] + s["core"])] + list(s["others"])
     # a sample multiplet that runs into a solvent peak (e.g. a CH2 at 2.47 next to DMSO, or a
     # quartet at 3.39 next to water) is split off from it: the solvent keeps only its own window
     sm = gaussian_filter1d(y, 0.002 / abs(np.median(np.diff(x))))
@@ -179,7 +223,7 @@ def find_peaks(x, y, solvent, min_peak):
             segs.append((lo, hi))
     # water / HDO: split only a stretch whose highest point is the water peak, and keep a side piece
     # separate only if it holds a peak of its own (not just the water's shoulder)
-    for c0, c1 in s["others"].values():
+    for _, c0, c1 in s["others"]:
         out = []
         for lo, hi in segs:
             m = (x >= lo) & (x <= hi)
@@ -206,7 +250,7 @@ def find_peaks(x, y, solvent, min_peak):
             continue
         centre = float(np.sum(x[m] * np.clip(y[m], 0, None)) / np.sum(np.clip(y[m], 0, None)))
         top = float(x[m][np.argmax(y[m])])
-        kind = next((name for name, (a, b) in solv.items() if a <= top <= b), None)
+        kind = next((name for name, a, b in solv if a <= top <= b), None)
         peaks.append(dict(lo=float(lo), hi=float(hi), centre=centre, top=top, height=float(y[m].max()),
                           area=float(area), solvent=kind))
     biggest = max((p["area"] for p in peaks if not p["solvent"]), default=1.0)
@@ -604,7 +648,9 @@ def predicted_shifts(mol, cfg):
 # ----------------------------------------------------------------------------
 NAMES = {1: "s", 2: "d", 3: "t", 4: "q", 5: "quint", 6: "sext", 7: "sept"}
 COUPLES = {  # in which solvents OH / NH protons still split their neighbours (elsewhere they exchange)
-    "O": ("DMSO",), "N": ("DMSO", "CDCl3"), "S": ("DMSO", "CDCl3"),
+    "O": ("DMSO",),
+    "N": ("DMSO", "CDCl3", "Acetone-d6", "CD3CN", "C6D6", "CD2Cl2", "THF-d8", "Toluene-d8"),
+    "S": ("DMSO", "CDCl3", "Acetone-d6", "CD3CN", "C6D6", "CD2Cl2", "THF-d8", "Toluene-d8"),
 }
 
 
@@ -898,12 +944,36 @@ def propose(envs, peaks, split_weight=1.0):
 
 
 # ----------------------------------------------------------------------------
-# scores: how well each letter fits its peak, by the four textbook clues
+# scores: the number of signals for the spectrum as a whole, and how well each letter fits
+# its peak by the other three textbook clues
 # ----------------------------------------------------------------------------
-RULES = ("Signals", "Shift", "Integral", "Splitting")
+RULES = ("Shift", "Integral", "Splitting")
 SHIFT_SD = 0.25        # ppm: a shift this far from the estimate scores 61, twice as far 14
 INTEGRAL_SD = 0.35     # in log2 units: 1.3 H for a 1 H letter scores 72, 1.5 H scores 25
 CLOSE = 10             # points: a swap that changes the average score by less than this is a close call
+
+# What a score means. The bands were set by scoring every correct letter-peak pair and every wrong
+# one (each letter on another letter's peak) in five test spectra (GmMA and four synthetic ones,
+# shifts from the built-in rules): 18 of 19 correct pairs scored 75 or more overall (the other was
+# a peak the program had cut in two), and 50 of 62 wrong pairs scored under 50.
+GOOD, CHECK = 75, 50
+BANDS = (("Good fit", GOOD, 100, BLUE,
+          "within about 0.2 ppm of the estimate, integral within about 20%, splitting as expected"),
+         ("Check", CHECK, GOOD - 1, "#D9A300",
+          "0.2 to 0.3 ppm off, integral 20 to 33% off, or one line short or one too many"),
+         ("Mismatch", 0, CHECK - 1, "#DC3C3D",
+          "more than 0.3 ppm off, integral off by more than a third, or a clearly different pattern"))
+
+
+def band(v):
+    """The band a score falls in: 'Good fit', 'Check' or 'Mismatch' (None for no score)."""
+    if v is None:
+        return None
+    return next(b[0] for b in BANDS if v >= b[1])
+
+
+def band_colour(v):
+    return next(b[3] for b in BANDS if b[0] == band(v)) if v is not None else "0.92"
 
 
 def _group(ps):
@@ -913,22 +983,20 @@ def _group(ps):
 
 def letter_scores(e, ps, scale, nH_on_peak=None, shared=False):
     """Scores (0-100) for letter e on peaks ps, one per clue, with the numbers behind them.
+    (The number of signals is a check on the whole spectrum: see signal_count.)
 
-    Signals:   1 if the letter has its peak to itself (two peaks allowed for a CH2 whose
-               protons differ), 0.6 if it shares the peak with another letter, 0 if it has none.
     Shift:     closeness of the peak to the estimated shift.
     Integral:  closeness of the integral to the protons on the peak.
     Splitting: whether the number of lines fits the n+1 pattern (see splitting_fit);
                not scored for a shared peak, where two patterns overlap."""
     if not ps:
-        return dict(scores=dict(Signals=0, Shift=None, Integral=None, Splitting=None), overall=0,
-                    detail=dict(Signals="no peak", Shift="", Integral="", Splitting=describe_expected(e)))
+        return dict(scores=dict(Shift=None, Integral=None, Splitting=None), overall=0,
+                    detail=dict(Shift="no peak", Integral="no peak", Splitting=describe_expected(e)))
     a, ctr = _group(ps)
     H = a / scale
     want = nH_on_peak or e["nH"]
     d = ctr - e["est"]
-    sc = dict(Signals=1.0 if not shared and (len(ps) == 1 or e.get("ch2")) else 0.6 if shared else 0.3,
-              Shift=float(np.exp(-0.5 * (d / SHIFT_SD) ** 2)),
+    sc = dict(Shift=float(np.exp(-0.5 * (d / SHIFT_SD) ** 2)),
               Integral=float(np.exp(-0.5 * (np.log2(max(H, 1e-6) / want) / INTEGRAL_SD) ** 2)),
               Splitting=None)
     if not shared:
@@ -936,8 +1004,7 @@ def letter_scores(e, ps, scale, nH_on_peak=None, shared=False):
         fits = [f for f in fits if f is not None]
         sc["Splitting"] = float(np.mean(fits)) if fits else None
     obs = "; ".join(describe_observed(p) for p in ps)
-    det = dict(Signals=("shares the peak" if shared else "own peak" if len(ps) == 1 else "two peaks"),
-               Shift=f"{ctr:.2f} vs est. {e['est']:.2f} ppm ({d:+.2f})",
+    det = dict(Shift=f"{ctr:.2f} vs est. {e['est']:.2f} ppm ({d:+.2f})",
                Integral=f"{H:.2f} H vs {want:g} H" + (" on the peak" if shared else ""),
                Splitting=("not checked: two letters share the peak" if shared else
                           f"{obs} vs expected {describe_expected(e)}"))
@@ -969,11 +1036,87 @@ def score_rows(envs, peaks, assign, scale):
 
 
 def signal_count(envs, peaks, assign):
-    """The first clue for the spectrum as a whole: how many signals the structure predicts,
-    how many sample peaks there are, and which peaks carry no letter."""
+    """The first clue, for the spectrum as a whole: the number of signals.
+
+    expected:   proton environments in the structure (one letter each)
+    found:      sample peaks in the spectrum (solvent left out)
+    own_peak:   letters with a peak to themselves (a CH2 whose two H differ may use two)
+    missing:    letters with no peak
+    unlettered: sample peaks without a letter (an impurity, or a letter spread over two peaks?)
+    shared:     {peak: letters} for peaks that carry two or more letters (overlap, or a mistake?)
+    split:      {letter: peaks} for letters spread over two peaks"""
     sample = [p for p in peaks if not p["solvent"]]
-    used = {n for ns in assign.values() for n in ns}
-    return dict(expected=len(envs), found=len(sample), unlettered=[p["n"] for p in sample if p["n"] not in used])
+    ns = {p["n"] for p in sample}
+    on_peak = {}
+    for L, nn in assign.items():
+        for n in nn:
+            if n in ns:
+                on_peak.setdefault(n, []).append(L)
+    shared = {n: Ls for n, Ls in sorted(on_peak.items()) if len(Ls) > 1}
+    letters = [e["letter"] for e in envs]
+    have = {L: [n for n in assign.get(L, []) if n in ns] for L in letters}
+    return dict(expected=len(envs), found=len(sample),
+                own_peak=sum(1 for L in letters if have[L] and not any(n in shared for n in have[L])),
+                missing=[L for L in letters if not have[L]],
+                unlettered=[p["n"] for p in sample if p["n"] not in on_peak],
+                shared=shared,
+                split={L: nn for L, nn in have.items() if len(nn) > 1})
+
+
+def signal_score(sig, peaks):
+    """One 0-100 score for the signal check, read on the same good / check / mismatch scale as the letters.
+
+    Each proton environment earns 1 if it has a peak to itself, 1/2 if it shares its peak with another
+    letter (fine for a true overlap, but worth a look), and 0 if it has no peak. The average is then
+    scaled by the share of the sample's integral that carries a letter, so peaks no letter explains
+    (impurities, or a missing environment) pull the score down by how big they are.
+    100 = every environment has its own peak and every sample peak carries a letter."""
+    if not sig["expected"]:
+        return 0
+    on_shared = {L for Ls in sig["shared"].values() for L in Ls}
+    own = sig["own_peak"]
+    env = (own + 0.5 * len(on_shared - set(sig["missing"]))) / sig["expected"]
+    sample = [p for p in peaks if not p["solvent"]]
+    total = sum(p["area"] for p in sample) or 1.0
+    unexplained = sum(p["area"] for p in sample if p["n"] in sig["unlettered"]) / total
+    return int(round(100 * env * (1 - unexplained)))
+
+
+def assignment_score(rows, sig_score):
+    """The whole assignment in one score: the weakest part, so one red letter or a red signal check is
+    never averaged away. Returns (score, what sets it), e.g. (90, 'letter d') or (63, 'signals')."""
+    parts = [(sig_score, "signals")] + [(r["overall"], r["letter"]) for r in rows]
+    low = min(v for v, _ in parts)
+    names = [n for v, n in parts if v == low]
+    lets = [n for n in names if n != "signals"]
+    words = (["signals"] if "signals" in names else []) + \
+        ([("letter " if len(lets) == 1 else "letters ") + " and ".join(lets)] if lets else [])
+    return low, " and ".join(words)
+
+
+def signal_notes(sig, envs=None):
+    """Plain sentences for the signal check: a summary first, then anything to look at."""
+    what = {e["letter"]: e["what"] for e in envs or []}
+    nm = lambda L: f"{L} ({what[L]})" if L in what else L
+    plural = lambda k, w: f"{k} {w}{'' if k == 1 else 's'}"
+    out = [f"{plural(sig['expected'], 'proton environment')} expected from the structure, "
+           f"{plural(sig['found'], 'sample peak')} found; "
+           f"{sig['own_peak']} of {sig['expected']} environments have a peak to themselves."]
+    for L in sig["missing"]:
+        out.append(f"Letter {nm(L)} has no peak: missing from the spectrum, hidden under the solvent, "
+                   "or overlapping another letter?")
+    for n, Ls in sig["shared"].items():
+        out.append(f"Peak #{n} carries {' and '.join(nm(L) for L in Ls)}: fine if their signals "
+                   "overlap, otherwise one environment is missing its own peak.")
+    for L, nn in sig["split"].items():
+        out.append(f"Letter {nm(L)} spans peaks {' and '.join(f'#{n}' for n in nn)}: expected if its "
+                   "protons differ (a CH2 next to a stereocentre), otherwise check.")
+    if sig["unlettered"]:
+        k = len(sig["unlettered"])
+        out.append(f"Peak{'s' if k > 1 else ''} {', '.join(f'#{n}' for n in sig['unlettered'])} "
+                   f"{'carry' if k > 1 else 'carries'} no letter: an impurity, a second solvent "
+                   "or water, or an environment the structure doesn't show?")
+    return out
 
 
 def rivals(envs, peaks, assign, scale):
@@ -1046,17 +1189,59 @@ def splitting_flags(rows):
     return out
 
 
-def draw_score_chart(rows, calls, out, info=None):
-    """The score chart: a bar per clue for each letter, and the close calls side by side."""
+def _fig_bar(fig, H, x, y, v, w=0.9):
+    """A score bar in figure inches (left edge x, centre y), coloured by band, with the score and band."""
+    for frac, alpha in ((1, 0.18), (max(v, 3) / 100, 1)):
+        fig.patches.append(plt.Rectangle((x / 7.2, (y - 0.08) / H), w * frac / 7.2, 0.16 / H,
+                                         color=band_colour(v), alpha=alpha, lw=0,
+                                         transform=fig.transFigure, figure=fig))
+    fig.text((x + w + 0.06) / 7.2, y / H, f"{v}  {band(v)}", ha="left", va="center", fontsize=8,
+             fontweight="bold")
+
+
+def draw_score_chart(rows, calls, out, info=None, signals=None, signal_score=None, overall=None):
+    """The score chart: the overall score (overall = (score, what sets it), from assignment_score),
+    the signal check for the whole spectrum (sentences from signal_notes, and its score), then a bar
+    per clue for each letter, and the close calls side by side."""
     cols = list(RULES) + ["Overall"]
     nrow, ncall = len(rows), len(calls)
-    H = 0.55 + 0.32 * nrow + (0.6 + 1.0 * ncall if ncall else 0) + (0.25 if info else 0)
+    sig_lines = list(signals or [])
+    H = (0.55 + 0.32 * nrow + (0.6 + 1.0 * ncall if ncall else 0) + (0.25 if info else 0) +
+         (0.3 + 0.2 * len(sig_lines) if sig_lines else 0) + 0.95 + (0.45 if overall else 0))
     plt.rcParams.update({"font.size": 8})
     fig = plt.figure(figsize=(7.2, H))
     top = H - 0.15
     if info:
         fig.text(0.02, (top - 0.05) / H, info, ha="left", va="top", fontsize=8, color="0.25")
         top -= 0.25
+    if overall:
+        fig.text(0.02, (top - 0.15) / H, "Overall assignment score", ha="left", va="center", fontsize=9,
+                 fontweight="bold")
+        _fig_bar(fig, H, 1.75, top - 0.15, overall[0], w=1.2)
+        fig.text(4.0 / 7.2, (top - 0.15) / H, f"set by the weakest part: {overall[1]}", ha="left",
+                 va="center", fontsize=7, color="0.3")
+        top -= 0.45
+    if sig_lines:
+        fig.text(0.02, (top - 0.05) / H, "Signals (whole spectrum)", ha="left", va="top", fontsize=8,
+                 fontweight="bold")
+        if signal_score is not None:
+            _fig_bar(fig, H, 1.75, top - 0.11, signal_score)
+        for i, line in enumerate(sig_lines):
+            fig.text(0.02, (top - 0.27 - 0.2 * i) / H, ("" if i == 0 else "\u2022 ") + line, ha="left",
+                     va="top", fontsize=7, color="0.15" if i == 0 else "0.3")
+        top -= 0.3 + 0.2 * len(sig_lines) + 0.05
+    # the scale: what each band of scores means
+    fig.text(0.02, (top - 0.05) / H, "Score scale (100 = peak exactly at the estimated shift, integral exactly "
+             "the letter's protons, splitting exactly as the n+1 rule predicts)", ha="left", va="top",
+             fontsize=8, fontweight="bold")
+    for i, (name, lo, hi, col, what) in enumerate(BANDS):
+        yy = top - 0.38 - 0.19 * i
+        fig.patches.append(plt.Rectangle((0.02, (yy - 0.06) / H), 0.25 / 7.2, 0.12 / H, color=col,
+                                         transform=fig.transFigure, figure=fig, lw=0))
+        fig.text(0.02 + 0.32 / 7.2, yy / H, f"{lo}-{hi}  {name}:", ha="left", va="center", fontsize=7,
+                 fontweight="bold")
+        fig.text(0.02 + 1.45 / 7.2, yy / H, what, ha="left", va="center", fontsize=7, color="0.25")
+    top -= 0.95
     x0, cw, bw = 1.2, 0.98, 0.72           # inches: first bar column, column width, bar width
     fig.text(0.02, (top - 0.15) / H, "Letter", fontsize=8, fontweight="bold", va="center")
     for j, c in enumerate(cols + ["Closest rival (points)"]):
@@ -1067,7 +1252,7 @@ def draw_score_chart(rows, calls, out, info=None):
     ax.set_ylim(0, H)
     ax.axis("off")
     for r in rows:
-        ax.text(0.02 * 7.2, y, f"{r['letter']}", color=BLUE, fontweight="bold", fontsize=10, va="center")
+        ax.text(0.02 * 7.2, y, f"{r['letter']}", color="0.1", fontweight="bold", fontsize=10, va="center")
         ax.text(0.3, y, r["what"].replace("CH2 (one of =CH2)", "=CH2, 1 of 2 H")[:16], fontsize=7,
                 color="0.35", va="center")
         if r.get("rival"):
@@ -1077,17 +1262,18 @@ def draw_score_chart(rows, calls, out, info=None):
         vals = [r["scores"][k] for k in RULES] + [r["overall"]]
         for j, v in enumerate(vals):
             bx = x0 + j * cw
-            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw, 0.18, color="0.92", lw=0))
+            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw, 0.18, color="0.92" if v is None else band_colour(v),
+                                       alpha=1 if v is None else 0.18, lw=0))
             if v is None:
                 ax.text(bx + 0.04, y, "n/a", fontsize=7, color="0.45", va="center")
                 continue
-            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw * v / 100, 0.18,
-                                       color=BLUE if j < len(RULES) else "0.15", lw=0))
+            ax.add_patch(plt.Rectangle((bx, y - 0.09), bw * max(v, 3) / 100, 0.18,
+                                       color=band_colour(v), lw=0))
             ax.text(bx + bw + 0.03, y, f"{v}", fontsize=7, color="0.1", va="center")
         y -= 0.32
     if calls:
         y -= 0.15
-        ax.text(0.02 * 7.2, y, "Close calls: the letter on the peak (blue) against its rival (amber); "
+        ax.text(0.02 * 7.2, y, "Close calls: the letter on the peak (top row) against its rival (bottom row); "
                 f"shown when the lead is under {CLOSE} points or the rival fits better",
                 fontsize=8, fontweight="bold", va="center")
         y -= 0.3
@@ -1097,18 +1283,20 @@ def draw_score_chart(rows, calls, out, info=None):
             ax.text(0.02 * 7.2, y - 0.2, f"Peak #{c['peak']}:\n{head}", fontsize=7, va="center")
             for j, k in enumerate(list(RULES) + ["Overall"]):
                 bx = x0 + j * cw
-                for i, (who, col) in enumerate(((c["mine"], BLUE), (c["theirs"], "#B8641A"))):
+                for i, who in enumerate((c["mine"], c["theirs"])):
                     v = who["overall"] if k == "Overall" else who["scores"][k]
                     yy = y - 0.08 - 0.24 * i
-                    ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw, 0.16, color="0.92", lw=0))
+                    ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw, 0.16, lw=0,
+                                               color="0.92" if v is None else band_colour(v),
+                                               alpha=1 if v is None else 0.18))
                     lab = c["letter"] if i == 0 else c["rival"]
                     if j == 0:
-                        ax.text(bx - 0.06, yy, lab, fontsize=7, color=col, fontweight="bold",
+                        ax.text(bx - 0.06, yy, lab, fontsize=7, color="0.1", fontweight="bold",
                                 va="center", ha="right")
                     if v is None:
                         ax.text(bx + 0.04, yy, "n/a", fontsize=6.5, color="0.45", va="center")
                     else:
-                        ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw * v / 100, 0.16, color=col, lw=0))
+                        ax.add_patch(plt.Rectangle((bx, yy - 0.08), bw * max(v, 3) / 100, 0.16, color=band_colour(v), lw=0))
                         ax.text(bx + bw + 0.03, yy, f"{v}", fontsize=6.5, color="0.1", va="center")
             y -= 0.9
     fig.savefig(out, dpi=200, bbox_inches="tight")
@@ -1146,15 +1334,22 @@ def show_scores(envs, peaks, assign, scale):
     """Print the score for each clue, the close calls and any splitting that doesn't fit."""
     rows = score_rows(envs, peaks, assign, scale)
     sig = signal_count(envs, peaks, assign)
-    print(f"\nScores (0-100)   signals: {sig['expected']} expected from the structure, "
-          f"{sig['found']} sample peaks found" +
-          (f", {', '.join(f'#{n}' for n in sig['unlettered'])} without a letter" if sig["unlettered"] else ""))
-    print("  letter  signals  shift  integral  splitting  overall   closest rival")
+    notes = signal_notes(sig, envs)
+    ss = signal_score(sig, peaks)
+    total, setby = assignment_score(rows, ss)
+    print(f"\nOverall assignment score: {total} ({band(total)}), set by the weakest part: {setby}")
+    print(f"\nSignals (whole spectrum): score {ss} ({band(ss)}). {notes[0]}")
+    for n in notes[1:]:
+        print(f"  - {n}")
+    print("\nScores (0-100; 100 = exactly at the estimated shift, integral and splitting)")
+    for name, lo, hi, _, what in BANDS:
+        print(f"  {lo:>2}-{hi:<3} {name}: {what}")
+    print("  letter  shift  integral  splitting  overall             closest rival")
     fmt = lambda v: "  n/a" if v is None else f"{v:5d}"
     for r in rows:
         sc = r["scores"]
-        print(f"  {r['letter']:<6}  {fmt(sc['Signals']):>7}  {fmt(sc['Shift']):>5}  {fmt(sc['Integral']):>8}  "
-              f"{fmt(sc['Splitting']):>9}  {r['overall']:>7}   " +
+        print(f"  {r['letter']:<6}  {fmt(sc['Shift']):>5}  {fmt(sc['Integral']):>8}  "
+              f"{fmt(sc['Splitting']):>9}  {r['overall']:>7} {('(' + band(r['overall']) + ')'):<11}  " +
               (f"{r['rival']}, " + (f"{r['lead']:g} points behind" if r["lead"] >= 0 else
                f"{-r['lead']:g} points ahead") if r["rival"] else "").rstrip())
     calls = close_calls(envs, peaks, assign, scale)
@@ -1419,7 +1614,10 @@ def run(cfg=None):
     while True:
         show_table(envs, peaks, assign, labels, scale)
         rows, calls = show_scores(envs, peaks, assign, scale)
-        draw_score_chart(rows, calls, f"{stem}_scores.png")
+        sig = signal_count(envs, peaks, assign)
+        ss = signal_score(sig, peaks)
+        draw_score_chart(rows, calls, f"{stem}_scores.png", signals=signal_notes(sig, envs),
+                         signal_score=ss, overall=assignment_score(rows, ss))
         prop = draw_figure(cfg, x, y, mol, envs, peaks, assign, labels, legend,
                            f"{stem}_proposal.png", show_numbers=True)
         _show(prop)
