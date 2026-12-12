@@ -339,6 +339,16 @@ Saved assignments remember which `shifts` source they were made with, because
 the letters follow the shift estimates. If you change `shifts`, the old
 answers aren't offered; delete the `.assignments.json` file to start over.
 
+## Citing
+
+If you publish a figure made with this tool, please cite it:
+
+T. J. Corrigan, *nmr-assigned-figures*, version 1.2.0 (2026), Zenodo,
+[doi:10.5281/zenodo.25124255](https://doi.org/10.5281/zenodo.25124255).
+
+GitHub's **Cite this repository** button gives the same citation from
+`CITATION.cff`.
+
 ## License
 
 [![CC0](https://licensebuttons.net/p/zero/1.0/88x31.png)](https://creativecommons.org/publicdomain/zero/1.0/)

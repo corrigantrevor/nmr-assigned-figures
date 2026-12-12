@@ -399,3 +399,9 @@ if mode == "nmrdb" and src.startswith("nmrdb"):
     st.caption("If you publish with nmrdb.org predictions, please cite: D. Banfi, L. Patiny, Chimia 2008, 62, "
                "280–281; and Y. Binev, M. M. Marques, J. Aires-de-Sousa, J. Chem. Inf. Model. 2007, 47, "
                "2089–2097.")
+_cff = _here / "CITATION.cff"
+_ver = next((ln.split(":", 1)[1].strip() for ln in (_cff.read_text().splitlines() if _cff.exists() else [])
+             if ln.startswith("version:")), "")
+st.caption("If you publish a figure made here, please cite this tool: T. J. Corrigan, nmr-assigned-figures"
+           + (f", version {_ver}" if _ver else "") + ", Zenodo, https://doi.org/10.5281/zenodo.25124255 "
+           "(code: https://github.com/corrigantrevor/nmr-assigned-figures)")
