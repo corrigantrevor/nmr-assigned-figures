@@ -403,4 +403,5 @@ _cff = _here / "CITATION.cff"
 _ver = next((ln.split(":", 1)[1].strip() for ln in (_cff.read_text().splitlines() if _cff.exists() else [])
              if ln.startswith("version:")), "")
 st.caption("If you publish a figure made here, please cite this tool: T. J. Corrigan, nmr-assigned-figures"
-           + (f", version {_ver}" if _ver else "") + ", https://github.com/corrigantrevor/nmr-assigned-figures")
+           + (f", version {_ver}" if _ver else "") + ", Zenodo, https://doi.org/10.5281/zenodo.25124255 "
+           "(code: https://github.com/corrigantrevor/nmr-assigned-figures)")
